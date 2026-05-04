@@ -1,0 +1,70 @@
+# Unity
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+
+# Memory captures / recordings (large)
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# Asset meta noise (uncomment if needed)
+# /[Aa]ssets/AssetStoreTools*
+
+# JetBrains Rider
+/[Aa]ssets/Plugins/Editor/JetBrains*
+
+# Visual Studio / VS Code
+.vs/
+*.vsidx
+
+# Gradle (Android)
+.gradle/
+**/local.properties
+
+# Visual Studio / MonoDevelop / Rider generated (Unity regenerates)
+ExportedObj/
+.consulo/
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# Unity
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+sysinfo.txt
+
+# Builds & bundles
+*.apk
+*.aab
+*.ipa
+*.app
+
+# Unity Package Manager tarballs (large; download into ThirdParty per ThirdParty/README.md)
+/ThirdParty/*.tgz
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE
+.idea/
+*.swp
+*.swo
+*~

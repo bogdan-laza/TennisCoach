@@ -1,0 +1,21 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1045 &1
+EditorBuildSettings:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Scenes:
+  - enabled: 0
+    path: Assets/Samples/MediaPipe Unity Plugin/0.16.3/Official Solutions/Scenes/Pose
+      Landmark Detection/Pose Landmark Detection.unity
+    guid: 927caf745c48e562eaa2cda915b091b4
+  - enabled: 0
+    path: Assets/Scenes/UploadScreen.unity
+    guid: 93fe194de83122e449701dc8f5b38c7e
+  - enabled: 1
+    path: Assets/TennisCoach_Main.unity
+    guid: fab07b24f88232541b98ad8022cc9876
+  m_configObjects:
+    UnityEditor.XR.ARCore.ARCoreSettings: {fileID: 11400000, guid: 6c157eb5f4837574da060e0cde685d4c, type: 2}
+    com.unity.xr.arfoundation.simulation_settings: {fileID: 11400000, guid: 1788bd72d67b56f42a9b7a0649e5209d, type: 2}
+    com.unity.xr.management.loader_settings: {fileID: 11400000, guid: 3308bd681654dd6429b4c1e57d747183, type: 2}

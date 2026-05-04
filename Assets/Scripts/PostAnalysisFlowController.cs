@@ -1,0 +1,385 @@
+using System;
+using UnityEngine;
+using UnityEngine.UI;
+
+/// <summary>
+/// After analysis: completion banner + right-edge nav drawer (Analyze another, Shot report, See your shot).
+/// The old three in-panel buttons are hidden — actions are only in the drawer.
+/// </summary>
+public class PostAnalysisFlowController : MonoBehaviour
+{
+    [Header("Sources")]
+    public TennisAnalysisController analysisController;
+    public ARShotReplayController arReplay;
+    public VideoUploader videoUploader;
+
+    [Header("Completion popup (message only — drawer replaces these buttons)")]
+    public GameObject analysisCompletePopup;
+    [Tooltip("Unused UI; kept for compatibility. Hidden when analysis completes.")]
+    public Button analyzeAgainButton;
+    [Tooltip("Unused UI; kept for compatibility. Hidden when analysis completes.")]
+    public Button visualizeShotButton;
+    [Tooltip("Unused UI; kept for compatibility. Hidden when analysis completes.")]
+    public Button seeShotReportButton;
+
+    [Header("Built at runtime if null")]
+    public Canvas hostCanvas;
+    public ShotReportViewController shotReportView;
+    public PostAnalysisNavigationDrawer navigationDrawer;
+
+    GameObject _shotReportRoot;
+    GameObject _navRoot;
+
+    void Start()
+    {
+        if (hostCanvas == null)
+            hostCanvas = GetComponentInParent<Canvas>();
+        if (hostCanvas == null)
+            hostCanvas = FindObjectOfType<Canvas>();
+
+        EnsureShotReportScreen();
+        EnsureNavigationDrawer();
+        HidePopupActionButtons();
+
+        if (_shotReportRoot != null)
+            _shotReportRoot.SetActive(false);
+        if (analysisCompletePopup != null)
+            analysisCompletePopup.SetActive(false);
+    }
+
+    /// <summary>Called from ARShotReplayController when analysis finishes (data already applied there).</summary>
+    public void ShowPostAnalysisEntry()
+    {
+        HideTakebackStripIfAny(arReplay);
+        if (analysisCompletePopup != null)
+            analysisCompletePopup.SetActive(true);
+        if (_shotReportRoot != null)
+            _shotReportRoot.SetActive(false);
+        if (shotReportView != null && analysisController != null)
+            shotReportView.BindFromAnalysis(analysisController.LastForehandElbowAnalysis);
+
+        HidePopupActionButtons();
+        LayoutCompletionMessageOnly();
+        BringNavToFront();
+
+        if (navigationDrawer != null)
+            navigationDrawer.SetInteractable(true);
+        if (_navRoot != null)
+            _navRoot.SetActive(true);
+    }
+
+    /// <summary>Hides the analysis choice popup and shot report overlay (nav drawer stays unless you hide it).</summary>
+    public void HidePostAnalysisEntry()
+    {
+        if (analysisCompletePopup != null)
+            analysisCompletePopup.SetActive(false);
+        if (_shotReportRoot != null)
+            _shotReportRoot.SetActive(false);
+    }
+
+    void OnAnalyzeAgainClicked()
+    {
+        HidePostAnalysisEntry();
+        SetNavigationDrawerVisible(false);
+        if (arReplay != null)
+            arReplay.RunAnalyzeAgainFromPostAnalysis();
+    }
+
+    void OnSeeShotReportClicked()
+    {
+        HideTakebackStripIfAny(arReplay);
+        if (analysisCompletePopup != null)
+            analysisCompletePopup.SetActive(false);
+        if (_shotReportRoot != null)
+        {
+            _shotReportRoot.SetActive(true);
+            if (shotReportView != null && analysisController != null)
+                shotReportView.BindFromAnalysis(analysisController.LastForehandElbowAnalysis);
+            _shotReportRoot.transform.SetAsLastSibling();
+        }
+
+        BringNavToFront();
+    }
+
+    void OnVisualizeShotClicked()
+    {
+        if (arReplay != null)
+            arReplay.StartArFlowFromPostAnalysis();
+    }
+
+    public void BringNavToFront()
+    {
+        if (_navRoot != null)
+            _navRoot.transform.SetAsLastSibling();
+    }
+
+    void HidePopupActionButtons()
+    {
+        if (analyzeAgainButton != null)
+            analyzeAgainButton.gameObject.SetActive(false);
+        if (visualizeShotButton != null)
+            visualizeShotButton.gameObject.SetActive(false);
+        if (seeShotReportButton != null)
+            seeShotReportButton.gameObject.SetActive(false);
+
+        if (analysisCompletePopup != null)
+        {
+            var legacyClone = analysisCompletePopup.transform.Find("SeeShotReportButton");
+            if (legacyClone != null)
+                legacyClone.gameObject.SetActive(false);
+        }
+    }
+
+    void LayoutCompletionMessageOnly()
+    {
+        if (analysisCompletePopup == null) return;
+        var msgTf = analysisCompletePopup.transform.Find("MessageText");
+        if (msgTf != null)
+        {
+            var mrt = msgTf.GetComponent<RectTransform>();
+            if (mrt != null)
+                mrt.anchoredPosition = new Vector2(mrt.anchoredPosition.x, 0f);
+        }
+    }
+
+    static void HideTakebackStripIfAny(ARShotReplayController ar)
+    {
+        if (ar != null && ar.takebackFeedbackPanel != null)
+            ar.takebackFeedbackPanel.SetActive(false);
+    }
+
+    void EnsureShotReportScreen()
+    {
+        if (shotReportView != null && _shotReportRoot != null)
+            return;
+        if (hostCanvas == null) return;
+
+        _shotReportRoot = new GameObject("ShotReportScreen", typeof(RectTransform));
+        _shotReportRoot.transform.SetParent(hostCanvas.transform, false);
+        var rootRt = _shotReportRoot.GetComponent<RectTransform>();
+        StretchFull(rootRt);
+        rootRt.SetAsLastSibling();
+
+        var bg = _shotReportRoot.AddComponent<Image>();
+        bg.color = new Color(0.08f, 0.1f, 0.12f, 0.97f);
+        bg.raycastTarget = true;
+
+        var titleGo = CreateTextTransform(_shotReportRoot.transform, "ShotReportTitle", "Shot report",
+            36, FontStyle.Bold, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -96f),
+            new Vector2(900f, 56f));
+
+        var headerRow = new GameObject("BackswingHeaderRow", typeof(RectTransform));
+        headerRow.transform.SetParent(_shotReportRoot.transform, false);
+        var headerRt = headerRow.GetComponent<RectTransform>();
+        headerRt.anchorMin = new Vector2(0f, 1f);
+        headerRt.anchorMax = new Vector2(1f, 1f);
+        headerRt.pivot = new Vector2(0.5f, 1f);
+        headerRt.anchoredPosition = new Vector2(0f, -228f);
+        headerRt.sizeDelta = new Vector2(-80f, 56f);
+
+        var headerBtn = headerRow.AddComponent<Button>();
+        var headerImg = headerRow.AddComponent<Image>();
+        headerImg.color = new Color(0.2f, 0.22f, 0.26f, 1f);
+        headerBtn.targetGraphic = headerImg;
+
+        var headerTextGo = CreateTextTransform(headerRow.transform, "BackswingTitle", "Backswing",
+            26, FontStyle.Bold, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(24f, 0f),
+            new Vector2(220f, 44f));
+        var headerTitleText = headerTextGo.GetComponent<Text>();
+        headerTitleText.alignment = TextAnchor.MiddleLeft;
+
+        var arrowGo = new GameObject("Arrow", typeof(RectTransform), typeof(Image));
+        arrowGo.transform.SetParent(headerRow.transform, false);
+        var arrowRt = arrowGo.GetComponent<RectTransform>();
+        arrowRt.anchorMin = new Vector2(0f, 0.5f);
+        arrowRt.anchorMax = new Vector2(0f, 0.5f);
+        arrowRt.pivot = new Vector2(0.5f, 0.5f);
+        arrowRt.anchoredPosition = new Vector2(200f, 0f);
+        arrowRt.sizeDelta = new Vector2(32f, 32f);
+        var arrowImg = arrowGo.GetComponent<Image>();
+        arrowImg.color = new Color(0.85f, 0.9f, 0.95f, 1f);
+
+        var expanded = new GameObject("BackswingExpanded", typeof(RectTransform));
+        expanded.transform.SetParent(_shotReportRoot.transform, false);
+        var expRt = expanded.GetComponent<RectTransform>();
+        expRt.anchorMin = new Vector2(0f, 1f);
+        expRt.anchorMax = new Vector2(1f, 1f);
+        expRt.pivot = new Vector2(0.5f, 1f);
+        expRt.anchoredPosition = new Vector2(0f, -296f);
+        expRt.sizeDelta = new Vector2(-80f, 260f);
+        var expBg = expanded.AddComponent<Image>();
+        expBg.color = new Color(0.12f, 0.14f, 0.18f, 1f);
+
+        var bodyGo = new GameObject("BackswingBody", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+        bodyGo.transform.SetParent(expanded.transform, false);
+        var bodyRt = bodyGo.GetComponent<RectTransform>();
+        bodyRt.anchorMin = Vector2.zero;
+        bodyRt.anchorMax = Vector2.one;
+        bodyRt.offsetMin = new Vector2(18f, 18f);
+        bodyRt.offsetMax = new Vector2(-18f, -18f);
+        var bodyText = bodyGo.GetComponent<Text>();
+        bodyText.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+        if (bodyText.font == null)
+            bodyText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        bodyText.text = "";
+        bodyText.fontSize = 22;
+        bodyText.fontStyle = FontStyle.Normal;
+        bodyText.color = new Color(0.95f, 0.96f, 0.98f, 1f);
+        bodyText.alignment = TextAnchor.UpperLeft;
+        bodyText.horizontalOverflow = HorizontalWrapMode.Wrap;
+        bodyText.verticalOverflow = VerticalWrapMode.Overflow;
+        bodyText.raycastTarget = false;
+
+        shotReportView = _shotReportRoot.AddComponent<ShotReportViewController>();
+        shotReportView.AttachRuntime(headerBtn, arrowImg, expanded, bodyText, headerImg, headerTitleText, expBg);
+        _shotReportRoot.SetActive(false);
+    }
+
+    void EnsureNavigationDrawer()
+    {
+        if (navigationDrawer != null && _navRoot != null)
+            return;
+        if (hostCanvas == null) return;
+
+        _navRoot = new GameObject("PostAnalysisNavDrawer", typeof(RectTransform));
+        _navRoot.transform.SetParent(hostCanvas.transform, false);
+        var rootRt = _navRoot.GetComponent<RectTransform>();
+        StretchFull(rootRt);
+        rootRt.SetAsLastSibling();
+
+        var drawer = new GameObject("DrawerPanel", typeof(RectTransform), typeof(Image));
+        drawer.transform.SetParent(_navRoot.transform, false);
+        var dRt = drawer.GetComponent<RectTransform>();
+        dRt.anchorMin = new Vector2(1f, 0f);
+        dRt.anchorMax = new Vector2(1f, 1f);
+        dRt.pivot = new Vector2(1f, 0.5f);
+        dRt.sizeDelta = new Vector2(280f, 0f);
+        dRt.anchoredPosition = Vector2.zero;
+        var dImg = drawer.GetComponent<Image>();
+        dImg.color = new Color(0.12f, 0.14f, 0.18f, 0.96f);
+        dImg.raycastTarget = true;
+
+        var menuStack = new GameObject("DrawerMenuStack", typeof(RectTransform));
+        menuStack.transform.SetParent(drawer.transform, false);
+        var msRt = menuStack.GetComponent<RectTransform>();
+        msRt.anchorMin = msRt.anchorMax = new Vector2(0.5f, 0.5f);
+        msRt.pivot = new Vector2(0.5f, 0.5f);
+        msRt.anchoredPosition = new Vector2(-14f, 0f);
+        msRt.sizeDelta = new Vector2(256f, 200f);
+
+        var b1 = CreateDrawerMenuButton(menuStack.transform, "MenuAnalyzeAnother", "Analyze another video",
+            new Vector2(0f, 58f));
+        var b2 = CreateDrawerMenuButton(menuStack.transform, "MenuShotReport", "Shot report", new Vector2(0f, 0f));
+        var b3 = CreateDrawerMenuButton(menuStack.transform, "MenuSeeYourShot", "See your shot",
+            new Vector2(0f, -58f));
+
+        var tab = new GameObject("DrawerTab", typeof(RectTransform), typeof(Image), typeof(Button));
+        tab.transform.SetParent(drawer.transform, false);
+        var tabRt = tab.GetComponent<RectTransform>();
+        tabRt.anchorMin = new Vector2(0f, 0.5f);
+        tabRt.anchorMax = new Vector2(0f, 0.5f);
+        tabRt.pivot = new Vector2(1f, 0.5f);
+        tabRt.anchoredPosition = new Vector2(0f, 0f);
+        tabRt.sizeDelta = new Vector2(36f, 120f);
+        var tabImg = tab.GetComponent<Image>();
+        tabImg.color = new Color(0.18f, 0.2f, 0.25f, 1f);
+        var tabBtn = tab.GetComponent<Button>();
+        tabBtn.targetGraphic = tabImg;
+
+        var tabArrow = new GameObject("TabArrow", typeof(RectTransform), typeof(Image));
+        tabArrow.transform.SetParent(tab.transform, false);
+        var taRt = tabArrow.GetComponent<RectTransform>();
+        taRt.anchorMin = new Vector2(0.5f, 0.5f);
+        taRt.anchorMax = new Vector2(0.5f, 0.5f);
+        taRt.sizeDelta = new Vector2(20f, 20f);
+        taRt.anchoredPosition = Vector2.zero;
+        var taImg = tabArrow.GetComponent<Image>();
+        taImg.color = Color.white;
+
+        navigationDrawer = _navRoot.AddComponent<PostAnalysisNavigationDrawer>();
+        navigationDrawer.AttachRuntime(
+            dRt,
+            tabBtn,
+            taRt,
+            0f,
+            240f,
+            b1,
+            b2,
+            b3,
+            OnAnalyzeAgainClicked,
+            OnSeeShotReportClicked,
+            OnVisualizeShotClicked);
+
+        _navRoot.SetActive(false);
+    }
+
+    /// <summary>Buttons anchored to center of parent stack — vertically centered group in the drawer.</summary>
+    static Button CreateDrawerMenuButton(Transform parent, string name, string label, Vector2 anchoredPos)
+    {
+        var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button));
+        go.transform.SetParent(parent, false);
+        var rt = go.GetComponent<RectTransform>();
+        rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.anchoredPosition = anchoredPos;
+        rt.sizeDelta = new Vector2(248f, 48f);
+        var img = go.GetComponent<Image>();
+        img.color = new Color(0.22f, 0.25f, 0.3f, 1f);
+        var btn = go.GetComponent<Button>();
+        btn.targetGraphic = img;
+
+        var textGo = CreateTextTransform(go.transform, "Label", label, 20, FontStyle.Normal,
+            new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(8f, 0f), new Vector2(-8f, 0f));
+        textGo.GetComponent<Text>().alignment = TextAnchor.MiddleCenter;
+        return btn;
+    }
+
+    static void StretchFull(RectTransform rt)
+    {
+        rt.anchorMin = Vector2.zero;
+        rt.anchorMax = Vector2.one;
+        rt.offsetMin = Vector2.zero;
+        rt.offsetMax = Vector2.zero;
+        rt.localScale = Vector3.one;
+    }
+
+    static GameObject CreateTextTransform(
+        Transform parent,
+        string name,
+        string copy,
+        int fontSize,
+        FontStyle style,
+        Vector2 anchorMin,
+        Vector2 anchorMax,
+        Vector2 anchored,
+        Vector2 size)
+    {
+        var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+        go.transform.SetParent(parent, false);
+        var rt = go.GetComponent<RectTransform>();
+        rt.anchorMin = anchorMin;
+        rt.anchorMax = anchorMax;
+        rt.pivot = new Vector2(anchorMin.x, anchorMax.y);
+        rt.anchoredPosition = anchored;
+        rt.sizeDelta = size;
+        var t = go.GetComponent<Text>();
+        t.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+        if (t.font == null)
+            t.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        t.text = copy;
+        t.fontSize = fontSize;
+        t.fontStyle = style;
+        t.color = new Color(0.92f, 0.94f, 0.96f, 1f);
+        t.raycastTarget = false;
+        return go;
+    }
+
+    /// <summary>Show drawer whenever post-analysis or AR overlay is relevant.</summary>
+    public void SetNavigationDrawerVisible(bool visible)
+    {
+        if (_navRoot != null)
+            _navRoot.SetActive(visible);
+        if (visible)
+            BringNavToFront();
+    }
+}
