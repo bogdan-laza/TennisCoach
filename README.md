@@ -26,10 +26,4 @@ Unity **Android AR** project for tennis coaching: capture, analysis, and feedbac
 
 Generated folders such as `Library/`, `Temp/`, and `Logs/` are ignored by Git.
 
-## Remote
 
-Upstream Git repository: [github.com/bogdan-laza/TennisCoach](https://github.com/bogdan-laza/TennisCoach)
-
-## License
-
-Project license not specified in this repository; add a `LICENSE` file when you choose terms.
