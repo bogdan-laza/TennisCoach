@@ -7,6 +7,7 @@ using UnityEngine.UI;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
 using UnityEngine.XR.Management;
+using UnityEngine.SceneManagement;
 #if UNITY_ANDROID && !UNITY_EDITOR
 using UnityEngine.Android;
 #endif
@@ -76,6 +77,10 @@ public class ARShotReplayController : MonoBehaviour
     public List<GameObject> hideWhenArStarts;
     public List<GameObject> hideWhenAnalysisCompleted;
 
+    [Header("Recovery")]
+    [Tooltip("If true, 'Analyze another video' reloads the scene, then opens gallery. This gives a truly fresh AR/XR state.")]
+    public bool reloadSceneOnAnalyzeAgain = true;
+
     [Header("Stickman Rendering")]
     public Material lineMaterial;
     public float lineWidth = 0.01f;
@@ -126,6 +131,9 @@ public class ARShotReplayController : MonoBehaviour
     private bool _isReplayPaused;
     private bool _wasAnalyzing;
     private bool _analysisHandled;
+    private bool _isArFlowStarting;
+    private Coroutine _autoPlaceCoroutine;
+    private static bool _pickVideoAfterSceneReload;
 
     private ForehandElbowAnalyzer.ForehandElbowAnalysisResult _replayForehand;
     private int[] _hittingHandIndices;
@@ -174,6 +182,24 @@ public class ARShotReplayController : MonoBehaviour
         }
 
         SyncReplaySpeedUi();
+
+        if (_pickVideoAfterSceneReload)
+        {
+            _pickVideoAfterSceneReload = false;
+            StartCoroutine(PickVideoAfterReloadRoutine());
+        }
+    }
+
+    private IEnumerator PickVideoAfterReloadRoutine()
+    {
+        // Let scene/UI wiring settle before opening gallery plugin.
+        yield return null;
+        yield return null;
+
+        if (videoUploader != null)
+            videoUploader.PickVideoAndAnalyze();
+        else
+            Debug.LogWarning("[ARShotReplay] videoUploader missing after reload; cannot auto-pick video.");
     }
 
     private void Update()
@@ -269,32 +295,54 @@ public class ARShotReplayController : MonoBehaviour
     /// <summary>Used by PostAnalysisFlowController for "Visualize your shot".</summary>
     public void StartArFlowFromPostAnalysis()
     {
+        if (_isArFlowStarting)
+        {
+            Debug.Log("[ARShotReplay] AR flow start ignored: already starting.");
+            return;
+        }
         StartCoroutine(ContinueToArFlow());
     }
 
     /// <summary>Used by PostAnalysisFlowController for "Analyze again" / drawer.</summary>
     public void RunAnalyzeAgainFromPostAnalysis()
     {
-        ExitArIfActiveForMenu();
         OnAnalysisAnalyzeAgainPressed();
     }
 
     void ExitArIfActiveForMenu()
     {
-        if (arRootToEnable == null || !arRootToEnable.activeSelf)
-            return;
+        ForceFreshArShutdown();
+    }
+
+    /// <summary>
+    /// Fully tears down AR/XR and restores non-AR UI/camera so the next AR entry starts like first launch.
+    /// </summary>
+    void ForceFreshArShutdown()
+    {
+        _isArFlowStarting = false;
 
         if (aimAtSurfacePopup != null)
             aimAtSurfacePopup.SetActive(false);
+        if (takebackFeedbackPanel != null)
+            takebackFeedbackPanel.SetActive(false);
         if (replayControlsRoot != null)
             replayControlsRoot.SetActive(false);
-        if (_replayCoroutine != null)
+        if (_autoPlaceCoroutine != null)
         {
-            StopCoroutine(_replayCoroutine);
-            _replayCoroutine = null;
+            StopCoroutine(_autoPlaceCoroutine);
+            _autoPlaceCoroutine = null;
         }
 
-        arRootToEnable.SetActive(false);
+        StopAllCoroutines();
+        _replayCoroutine = null;
+        _isReplayPaused = false;
+        RefreshPauseButtonLabel();
+
+        if (_stickmanRoot != null)
+            _stickmanRoot.gameObject.SetActive(false);
+
+        if (arRootToEnable != null)
+            arRootToEnable.SetActive(false);
         foreach (var o in hideWhenArStarts)
         {
             if (o != null)
@@ -305,18 +353,45 @@ public class ARShotReplayController : MonoBehaviour
             arCamera.gameObject.SetActive(false);
         if (nonArCamera != null)
             nonArCamera.gameObject.SetActive(true);
+        if (popupCanvas != null &&
+            popupCanvas.renderMode == RenderMode.ScreenSpaceCamera &&
+            nonArCamera != null)
+        {
+            popupCanvas.worldCamera = nonArCamera;
+        }
+
+        // Force ARSession component through a disabled state before next start.
+        if (arRootToEnable != null)
+        {
+            var session = arRootToEnable.GetComponentInChildren<ARSession>(true);
+            if (session != null)
+                session.enabled = false;
+        }
 
         var xr = XRGeneralSettings.Instance;
-        if (xr != null && xr.Manager != null && xr.Manager.isInitializationComplete && xr.Manager.activeLoader != null)
+        if (xr != null && xr.Manager != null)
         {
             try
             {
-                xr.Manager.StopSubsystems();
+                if (xr.Manager.activeLoader != null)
+                {
+                    xr.Manager.StopSubsystems();
+                    xr.Manager.DeinitializeLoader();
+                    TryResetArSessionStaticStateToNone();
+                    Debug.Log("[ARShotReplay] XR subsystems stopped and loader deinitialized for clean re-entry.");
+                }
             }
             catch (Exception e)
             {
-                Debug.LogWarning($"[ARShotReplay] XR StopSubsystems: {e.Message}");
+                Debug.LogWarning($"[ARShotReplay] XR teardown: {e.Message}");
             }
+        }
+
+        if (arRootToEnable != null)
+        {
+            var session = arRootToEnable.GetComponentInChildren<ARSession>(true);
+            if (session != null)
+                session.enabled = true;
         }
     }
 
@@ -327,6 +402,20 @@ public class ARShotReplayController : MonoBehaviour
 
     private void OnAnalysisAnalyzeAgainPressed()
     {
+        if (reloadSceneOnAnalyzeAgain)
+        {
+            _pickVideoAfterSceneReload = true;
+            var active = SceneManager.GetActiveScene();
+            if (active.IsValid())
+            {
+                SceneManager.LoadScene(active.buildIndex);
+                return;
+            }
+            Debug.LogWarning("[ARShotReplay] Active scene invalid; falling back to in-place AR reset.");
+        }
+
+        ForceFreshArShutdown();
+
         if (analysisCompletePopup != null) analysisCompletePopup.SetActive(false);
         foreach (var obj in hideWhenAnalysisCompleted)
         {
@@ -343,6 +432,10 @@ public class ARShotReplayController : MonoBehaviour
 
     private IEnumerator ContinueToArFlow()
     {
+        if (_isArFlowStarting)
+            yield break;
+        _isArFlowStarting = true;
+
         Debug.Log("[ARShotReplay] Continue pressed — starting AR flow.");
         if (postAnalysisFlow != null)
             postAnalysisFlow.HidePostAnalysisEntry();
@@ -363,19 +456,12 @@ public class ARShotReplayController : MonoBehaviour
             if (!Permission.HasUserAuthorizedPermission(Permission.Camera))
             {
                 Debug.LogError("[ARShotReplay] Camera permission denied — AR cannot start.");
+                _isArFlowStarting = false;
                 yield break;
             }
             Debug.Log("[ARShotReplay] Camera permission granted.");
         }
 #endif
-        foreach (var obj in hideWhenArStarts)
-        {
-            if (obj != null)
-            {
-                obj.SetActive(false);
-            }
-        }
-
         yield return EnsureXrLoaderAndSessionAvailability();
 
         if (ARSession.state == ARSessionState.CheckingAvailability)
@@ -396,6 +482,24 @@ public class ARShotReplayController : MonoBehaviour
 
         yield return WaitForArSessionReady();
 
+        var sessionState = ARSession.state;
+        bool arReady = sessionState == ARSessionState.Ready || sessionState >= ARSessionState.SessionInitializing;
+        if (!arReady)
+        {
+            Debug.LogWarning($"[ARShotReplay] AR session did not become ready ({sessionState}). Restoring non-AR UI.");
+            RestoreToNonArUiStateAfterArStartFailure();
+            _isArFlowStarting = false;
+            yield break;
+        }
+
+        foreach (var obj in hideWhenArStarts)
+        {
+            if (obj != null)
+            {
+                obj.SetActive(false);
+            }
+        }
+
         if (popupCanvas != null && popupCanvas.renderMode == RenderMode.ScreenSpaceCamera && arCamera != null)
         {
             popupCanvas.worldCamera = arCamera;
@@ -407,16 +511,108 @@ public class ARShotReplayController : MonoBehaviour
             popupCanvas.sortingOrder = Mathf.Max(popupCanvas.sortingOrder, 100);
         }
 
-        if (aimAtSurfacePopup != null)
+        if (_autoPlaceCoroutine != null)
         {
-            MakeAimPopupSeeThrough();
-            aimAtSurfacePopup.SetActive(true);
+            StopCoroutine(_autoPlaceCoroutine);
+            _autoPlaceCoroutine = null;
         }
+        _autoPlaceCoroutine = StartCoroutine(AutoPlaceStickmanAfterArReady());
 
         if (postAnalysisFlow != null)
         {
             postAnalysisFlow.SetNavigationDrawerVisible(true);
             postAnalysisFlow.BringNavToFront();
+        }
+
+        _isArFlowStarting = false;
+    }
+
+    private IEnumerator AutoPlaceStickmanAfterArReady()
+    {
+        // Give AR raycasts a short warm-up window before placement attempts.
+        yield return null;
+        yield return null;
+
+        const int autoAttempts = 180;
+        for (int i = 0; i < autoAttempts; i++)
+        {
+            if (TryPlaceStickman())
+            {
+                if (aimAtSurfacePopup != null)
+                    aimAtSurfacePopup.SetActive(false);
+                ShowReplayControlsIfNeeded();
+                if (autoPlayOnPlace)
+                    PlayReplay();
+                _autoPlaceCoroutine = null;
+                yield break;
+            }
+            yield return null;
+        }
+
+        Debug.LogWarning("[ARShotReplay] Auto-placement timed out; showing manual placement popup.");
+        ShowManualPlacementPopup();
+        _autoPlaceCoroutine = null;
+    }
+
+    private void ShowManualPlacementPopup()
+    {
+        if (aimAtSurfacePopup == null) return;
+
+        MakeAimPopupSeeThrough();
+        var group = aimAtSurfacePopup.GetComponent<CanvasGroup>();
+        if (group != null)
+        {
+            group.alpha = 1f;
+            group.interactable = true;
+            group.blocksRaycasts = true;
+        }
+
+        aimAtSurfacePopup.SetActive(true);
+        aimAtSurfacePopup.transform.SetAsLastSibling();
+    }
+
+    private void RestoreToNonArUiStateAfterArStartFailure()
+    {
+        if (aimAtSurfacePopup != null)
+            aimAtSurfacePopup.SetActive(false);
+        if (replayControlsRoot != null)
+            replayControlsRoot.SetActive(false);
+        if (arRootToEnable != null)
+            arRootToEnable.SetActive(false);
+
+        foreach (var obj in hideWhenArStarts)
+        {
+            if (obj != null)
+                obj.SetActive(true);
+        }
+
+        if (arCamera != null)
+            arCamera.gameObject.SetActive(false);
+        if (nonArCamera != null)
+            nonArCamera.gameObject.SetActive(true);
+
+        if (popupCanvas != null &&
+            popupCanvas.renderMode == RenderMode.ScreenSpaceCamera &&
+            nonArCamera != null)
+        {
+            popupCanvas.worldCamera = nonArCamera;
+        }
+
+        if (postAnalysisFlow != null)
+        {
+            postAnalysisFlow.ShowPostAnalysisEntry();
+            postAnalysisFlow.SetNavigationDrawerVisible(true);
+            postAnalysisFlow.BringNavToFront();
+        }
+        else if (analysisCompletePopup != null)
+        {
+            analysisCompletePopup.SetActive(true);
+        }
+
+        if (_autoPlaceCoroutine != null)
+        {
+            StopCoroutine(_autoPlaceCoroutine);
+            _autoPlaceCoroutine = null;
         }
     }
 
