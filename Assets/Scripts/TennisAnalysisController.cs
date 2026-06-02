@@ -49,6 +49,10 @@ public class TennisAnalysisController : MonoBehaviour
     [Tooltip("Save a PNG snapshot of the exact backswing frame selected by analysis.")]
     public bool exportBackswingFrameSnapshot = true;
     public string backswingFramePrefix = "backswing_frame";
+    [Tooltip("Also export the raw detector turnaround frame (pre-shift), i.e. end of backswing before forward starts.")]
+    public bool exportExactBackswingEndSnapshot = true;
+    public string exactBackswingEndFolderName = "backswing_end_exact_frames";
+    public string exactBackswingEndPrefix = "backswing_end_exact";
     [Tooltip("When backswing detection fails, export wrist kinematics CSV for debugging.")]
     public bool exportBackswingDebugOnFailure = true;
     [Tooltip("Report turnaround this many frames earlier.")]
@@ -218,15 +222,37 @@ public class TennisAnalysisController : MonoBehaviour
             {
                 ExportBackswingDebugCsv(forehandOpts);
             }
-            if (!exportBackswingFrameSnapshot)
+            if (elbow.HasEnoughData)
             {
-                Debug.Log("[ForehandElbow] Snapshot export disabled (exportBackswingFrameSnapshot=false).");
-            }
-            else if (elbow.HasEnoughData)
-            {
-                Debug.Log($"[ForehandElbow] Starting snapshot export for frame {elbow.BackswingTurnaroundIndex}.");
-                // Run before AnalysisCompleted event because UI flow disables VideoDisplay/VideoPlayer.
-                yield return ExportBackswingFrameSnapshot(elbow.BackswingTurnaroundIndex);
+                if (exportBackswingFrameSnapshot)
+                {
+                    Debug.Log($"[ForehandElbow] Starting snapshot export for frame {elbow.BackswingTurnaroundIndex}.");
+                    // Run before AnalysisCompleted event because UI flow disables VideoDisplay/VideoPlayer.
+                    yield return ExportBackswingFrameSnapshot(
+                        elbow.BackswingTurnaroundIndex,
+                        "backswing_frames",
+                        backswingFramePrefix,
+                        "selected-shifted");
+                }
+                else
+                {
+                    Debug.Log("[ForehandElbow] Shifted snapshot export disabled (exportBackswingFrameSnapshot=false).");
+                }
+
+                if (exportExactBackswingEndSnapshot)
+                {
+                    int rawTurn = Mathf.Clamp(elbow.RawBackswingTurnaroundIndex, 0, Mathf.Max(0, _recordedFrames.Count - 1));
+                    Debug.Log($"[ForehandElbow] Starting exact backswing-end snapshot export for RAW frame {rawTurn}.");
+                    yield return ExportBackswingFrameSnapshot(
+                        rawTurn,
+                        string.IsNullOrWhiteSpace(exactBackswingEndFolderName) ? "backswing_end_exact_frames" : exactBackswingEndFolderName,
+                        string.IsNullOrWhiteSpace(exactBackswingEndPrefix) ? "backswing_end_exact" : exactBackswingEndPrefix,
+                        "raw-detector-turnaround");
+                }
+                else
+                {
+                    Debug.Log("[ForehandElbow] Exact backswing-end snapshot export disabled (exportExactBackswingEndSnapshot=false).");
+                }
             }
         }
         else
@@ -256,7 +282,11 @@ public class TennisAnalysisController : MonoBehaviour
         }
     }
 
-    private IEnumerator ExportBackswingFrameSnapshot(int analyzedFrame)
+    private IEnumerator ExportBackswingFrameSnapshot(
+        int analyzedFrame,
+        string folderName,
+        string filePrefix,
+        string tag)
     {
         if (videoPlayer == null)
         {
@@ -283,7 +313,7 @@ public class TennisAnalysisController : MonoBehaviour
         int maxVpFrame = (int)Mathf.Max(0, (int)vpCount - 1);
         int targetFrame = Mathf.Clamp(sourceFrame, 0, maxVpFrame);
 
-        Debug.Log($"[ForehandElbow] Snapshot mapping: analyzed index {sampleIndex} -> source video frame {sourceFrame} (clamped {targetFrame}).");
+        Debug.Log($"[ForehandElbow] Snapshot mapping ({tag}): analyzed index {sampleIndex} -> source video frame {sourceFrame} (clamped {targetFrame}).");
 
         if (!videoPlayer.isPrepared)
         {
@@ -332,9 +362,9 @@ public class TennisAnalysisController : MonoBehaviour
 
         if (!frameReady)
         {
-            Debug.LogWarning($"[ForehandElbow] Snapshot frameReady timeout. Proceeding with current frame {(long)videoPlayer.frame}; target was {targetFrame}.");
+            Debug.LogWarning($"[ForehandElbow] Snapshot frameReady timeout ({tag}). Proceeding with current frame {(long)videoPlayer.frame}; target was {targetFrame}.");
         }
-        Debug.Log($"[ForehandElbow] Snapshot capture using VideoPlayer frame {(long)videoPlayer.frame}, last frameReady={deliveredFrame}, target={targetFrame}.");
+        Debug.Log($"[ForehandElbow] Snapshot capture ({tag}) using VideoPlayer frame {(long)videoPlayer.frame}, last frameReady={deliveredFrame}, target={targetFrame}.");
         yield return new WaitForEndOfFrame();
 
         var prevActive = RenderTexture.active;
@@ -348,12 +378,14 @@ public class TennisAnalysisController : MonoBehaviour
 
         try
         {
-            var dir = Path.Combine(Application.persistentDataPath, "backswing_frames");
+            var safeFolder = string.IsNullOrWhiteSpace(folderName) ? "backswing_frames" : folderName;
+            var safePrefix = string.IsNullOrWhiteSpace(filePrefix) ? "backswing_frame" : filePrefix;
+            var dir = Path.Combine(Application.persistentDataPath, safeFolder);
             Directory.CreateDirectory(dir);
-            var fileName = $"{backswingFramePrefix}_{targetFrame}_{System.DateTime.UtcNow:yyyyMMdd_HHmmss}.png";
+            var fileName = $"{safePrefix}_{targetFrame}_{System.DateTime.UtcNow:yyyyMMdd_HHmmss}.png";
             var path = Path.Combine(dir, fileName);
             File.WriteAllBytes(path, tex.EncodeToPNG());
-            Debug.Log($"[ForehandElbow] Exported backswing frame PNG: {path}");
+            Debug.Log($"[ForehandElbow] Exported backswing frame PNG ({tag}): {path}");
         }
         catch (System.Exception e)
         {

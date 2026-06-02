@@ -151,7 +151,13 @@ public class PostAnalysisFlowController : MonoBehaviour
     void EnsureShotReportScreen()
     {
         if (shotReportView != null && _shotReportRoot != null)
-            return;
+        {
+            if (shotReportView.HasForwardSwingMetricRowsV2)
+                return;
+            Destroy(_shotReportRoot);
+            _shotReportRoot = null;
+            shotReportView = null;
+        }
         if (hostCanvas == null) return;
 
         _shotReportRoot = new GameObject("ShotReportScreen", typeof(RectTransform));
@@ -168,25 +174,94 @@ public class PostAnalysisFlowController : MonoBehaviour
             36, FontStyle.Bold, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -96f),
             new Vector2(900f, 56f));
 
-        var headerRow = new GameObject("BackswingHeaderRow", typeof(RectTransform));
-        headerRow.transform.SetParent(_shotReportRoot.transform, false);
+        BuildExpandableReportSection(
+            _shotReportRoot.transform,
+            "Backswing",
+            -228f,
+            -296f,
+            200f,
+            out var bsHeaderBtn,
+            out var bsArrow,
+            out var bsExpanded,
+            out var bsBody,
+            out var bsHeaderImg,
+            out var bsTitle,
+            out var bsExpBg);
+
+        BuildExpandableReportSection(
+            _shotReportRoot.transform,
+            "Forward swing",
+            -532f,
+            -600f,
+            300f,
+            out var fsHeaderBtn,
+            out var fsArrow,
+            out var fsExpanded,
+            out var fsBody,
+            out var fsHeaderImg,
+            out var fsTitle,
+            out var fsExpBg);
+
+        BuildForwardSwingMetricRow(
+            fsExpanded.transform,
+            "Hips vs arm",
+            0f,
+            out var seqRowBg,
+            out var seqTitle,
+            out var seqBody);
+
+        BuildForwardSwingMetricRow(
+            fsExpanded.transform,
+            "Weight transfer",
+            -136f,
+            out var wtRowBg,
+            out var wtTitle,
+            out var wtBody);
+
+        if (fsBody != null)
+            fsBody.gameObject.SetActive(false);
+
+        shotReportView = _shotReportRoot.AddComponent<ShotReportViewController>();
+        shotReportView.AttachRuntime(
+            bsHeaderBtn, bsArrow, bsExpanded, bsBody, bsHeaderImg, bsTitle, bsExpBg,
+            fsHeaderBtn, fsArrow, fsExpanded, fsBody, fsHeaderImg, fsTitle, fsExpBg,
+            seqRowBg, seqTitle, seqBody, wtRowBg, wtTitle, wtBody);
+        _shotReportRoot.SetActive(false);
+    }
+
+    static void BuildExpandableReportSection(
+        Transform parent,
+        string title,
+        float headerY,
+        float expandedY,
+        float expandedHeight,
+        out Button headerBtn,
+        out Image arrowImg,
+        out GameObject expandedRoot,
+        out Text bodyText,
+        out Image headerImg,
+        out Text headerTitle,
+        out Image expandedBg)
+    {
+        var headerRow = new GameObject(title.Replace(" ", "") + "HeaderRow", typeof(RectTransform));
+        headerRow.transform.SetParent(parent, false);
         var headerRt = headerRow.GetComponent<RectTransform>();
         headerRt.anchorMin = new Vector2(0f, 1f);
         headerRt.anchorMax = new Vector2(1f, 1f);
         headerRt.pivot = new Vector2(0.5f, 1f);
-        headerRt.anchoredPosition = new Vector2(0f, -228f);
+        headerRt.anchoredPosition = new Vector2(0f, headerY);
         headerRt.sizeDelta = new Vector2(-80f, 56f);
 
-        var headerBtn = headerRow.AddComponent<Button>();
-        var headerImg = headerRow.AddComponent<Image>();
+        headerBtn = headerRow.AddComponent<Button>();
+        headerImg = headerRow.AddComponent<Image>();
         headerImg.color = new Color(0.2f, 0.22f, 0.26f, 1f);
         headerBtn.targetGraphic = headerImg;
 
-        var headerTextGo = CreateTextTransform(headerRow.transform, "BackswingTitle", "Backswing",
+        var headerTextGo = CreateTextTransform(headerRow.transform, "Title", title,
             26, FontStyle.Bold, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(24f, 0f),
-            new Vector2(220f, 44f));
-        var headerTitleText = headerTextGo.GetComponent<Text>();
-        headerTitleText.alignment = TextAnchor.MiddleLeft;
+            new Vector2(280f, 44f));
+        headerTitle = headerTextGo.GetComponent<Text>();
+        headerTitle.alignment = TextAnchor.MiddleLeft;
 
         var arrowGo = new GameObject("Arrow", typeof(RectTransform), typeof(Image));
         arrowGo.transform.SetParent(headerRow.transform, false);
@@ -196,28 +271,28 @@ public class PostAnalysisFlowController : MonoBehaviour
         arrowRt.pivot = new Vector2(0.5f, 0.5f);
         arrowRt.anchoredPosition = new Vector2(200f, 0f);
         arrowRt.sizeDelta = new Vector2(32f, 32f);
-        var arrowImg = arrowGo.GetComponent<Image>();
+        arrowImg = arrowGo.GetComponent<Image>();
         arrowImg.color = new Color(0.85f, 0.9f, 0.95f, 1f);
 
-        var expanded = new GameObject("BackswingExpanded", typeof(RectTransform));
-        expanded.transform.SetParent(_shotReportRoot.transform, false);
-        var expRt = expanded.GetComponent<RectTransform>();
+        expandedRoot = new GameObject(title.Replace(" ", "") + "Expanded", typeof(RectTransform));
+        expandedRoot.transform.SetParent(parent, false);
+        var expRt = expandedRoot.GetComponent<RectTransform>();
         expRt.anchorMin = new Vector2(0f, 1f);
         expRt.anchorMax = new Vector2(1f, 1f);
         expRt.pivot = new Vector2(0.5f, 1f);
-        expRt.anchoredPosition = new Vector2(0f, -296f);
-        expRt.sizeDelta = new Vector2(-80f, 260f);
-        var expBg = expanded.AddComponent<Image>();
-        expBg.color = new Color(0.12f, 0.14f, 0.18f, 1f);
+        expRt.anchoredPosition = new Vector2(0f, expandedY);
+        expRt.sizeDelta = new Vector2(-80f, expandedHeight);
+        expandedBg = expandedRoot.AddComponent<Image>();
+        expandedBg.color = new Color(0.12f, 0.14f, 0.18f, 1f);
 
-        var bodyGo = new GameObject("BackswingBody", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
-        bodyGo.transform.SetParent(expanded.transform, false);
+        var bodyGo = new GameObject("Body", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+        bodyGo.transform.SetParent(expandedRoot.transform, false);
         var bodyRt = bodyGo.GetComponent<RectTransform>();
         bodyRt.anchorMin = Vector2.zero;
         bodyRt.anchorMax = Vector2.one;
         bodyRt.offsetMin = new Vector2(18f, 18f);
         bodyRt.offsetMax = new Vector2(-18f, -18f);
-        var bodyText = bodyGo.GetComponent<Text>();
+        bodyText = bodyGo.GetComponent<Text>();
         bodyText.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
         if (bodyText.font == null)
             bodyText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
@@ -229,11 +304,68 @@ public class PostAnalysisFlowController : MonoBehaviour
         bodyText.horizontalOverflow = HorizontalWrapMode.Wrap;
         bodyText.verticalOverflow = VerticalWrapMode.Overflow;
         bodyText.raycastTarget = false;
-
-        shotReportView = _shotReportRoot.AddComponent<ShotReportViewController>();
-        shotReportView.AttachRuntime(headerBtn, arrowImg, expanded, bodyText, headerImg, headerTitleText, expBg);
-        _shotReportRoot.SetActive(false);
     }
+
+    static void BuildForwardSwingMetricRow(
+        Transform expandedParent,
+        string metricTitle,
+        float anchoredY,
+        out Image rowBg,
+        out Text titleText,
+        out Text bodyText)
+    {
+        var row = new GameObject(metricTitle.Replace(" ", "") + "MetricRow", typeof(RectTransform), typeof(Image));
+        row.transform.SetParent(expandedParent, false);
+        var rowRt = row.GetComponent<RectTransform>();
+        rowRt.anchorMin = new Vector2(0f, 1f);
+        rowRt.anchorMax = new Vector2(1f, 1f);
+        rowRt.pivot = new Vector2(0.5f, 1f);
+        rowRt.anchoredPosition = new Vector2(0f, anchoredY);
+        rowRt.sizeDelta = new Vector2(-24f, 128f);
+        rowBg = row.GetComponent<Image>();
+        rowBg.color = HeaderUnknownColor;
+
+        var titleGo = new GameObject("Title", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+        titleGo.transform.SetParent(row.transform, false);
+        var titleRt = titleGo.GetComponent<RectTransform>();
+        titleRt.anchorMin = new Vector2(0f, 1f);
+        titleRt.anchorMax = new Vector2(1f, 1f);
+        titleRt.pivot = new Vector2(0.5f, 1f);
+        titleRt.anchoredPosition = new Vector2(0f, -10f);
+        titleRt.sizeDelta = new Vector2(-28f, 26f);
+        titleText = titleGo.GetComponent<Text>();
+        titleText.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+        if (titleText.font == null)
+            titleText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        titleText.text = metricTitle;
+        titleText.fontSize = 20;
+        titleText.fontStyle = FontStyle.Bold;
+        titleText.color = Color.white;
+        titleText.alignment = TextAnchor.UpperLeft;
+        titleText.raycastTarget = false;
+
+        var bodyGo = new GameObject("Body", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+        bodyGo.transform.SetParent(row.transform, false);
+        var bodyRt = bodyGo.GetComponent<RectTransform>();
+        bodyRt.anchorMin = Vector2.zero;
+        bodyRt.anchorMax = Vector2.one;
+        bodyRt.offsetMin = new Vector2(14f, 10f);
+        bodyRt.offsetMax = new Vector2(-14f, -36f);
+        bodyText = bodyGo.GetComponent<Text>();
+        bodyText.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+        if (bodyText.font == null)
+            bodyText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        bodyText.text = "";
+        bodyText.fontSize = 19;
+        bodyText.fontStyle = FontStyle.Normal;
+        bodyText.color = new Color(0.95f, 0.96f, 0.98f, 1f);
+        bodyText.alignment = TextAnchor.UpperLeft;
+        bodyText.horizontalOverflow = HorizontalWrapMode.Wrap;
+        bodyText.verticalOverflow = VerticalWrapMode.Overflow;
+        bodyText.raycastTarget = false;
+    }
+
+    static readonly Color HeaderUnknownColor = new Color(0.28f, 0.30f, 0.34f, 1f);
 
     void EnsureNavigationDrawer()
     {

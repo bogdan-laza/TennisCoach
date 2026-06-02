@@ -55,6 +55,26 @@ public class ARShotReplayController : MonoBehaviour
     [Tooltip("Ensures feedback message is readable if Inspector font size is too small.")]
     public int takebackFeedbackMinFontSize = 28;
 
+    [Header("Forward swing AR feedback (hips vs arm lead)")]
+    public Color swingSequenceGreatColor = new Color(0.35f, 0.9f, 0.45f);
+    public Color swingSequenceBadColor = new Color(0.95f, 0.25f, 0.25f);
+    public Color swingSequenceOkColor = new Color(0.35f, 0.82f, 0.95f);
+    public Color swingSequenceGreatPanelColor = new Color(0.2f, 0.72f, 0.35f, 0.92f);
+    public Color swingSequenceBadPanelColor = new Color(0.82f, 0.18f, 0.18f, 0.92f);
+    public Color swingSequenceOkPanelColor = new Color(0.18f, 0.45f, 0.55f, 0.92f);
+
+    [Header("Weight transfer AR feedback")]
+    public Color weightTransferGoodColor = new Color(0.35f, 0.9f, 0.45f);
+    public Color weightTransferBadColor = new Color(0.95f, 0.25f, 0.25f);
+    public Color weightTransferEarlyColor = new Color(0.98f, 0.78f, 0.22f);
+    public Color weightTransferGoodPanelColor = new Color(0.2f, 0.72f, 0.35f, 0.92f);
+    public Color weightTransferBadPanelColor = new Color(0.82f, 0.18f, 0.18f, 0.92f);
+    public Color weightTransferEarlyPanelColor = new Color(0.72f, 0.52f, 0.1f, 0.92f);
+    [Tooltip("Continue for the weight-transfer step at replay end. Reuses takeback Continue if unset.")]
+    public Button weightTransferContinueButton;
+    [Tooltip("Shift forward-swing feedback text downward on screen (centimeters).")]
+    public float forwardSwingFeedbackDownOffsetCm = 2f;
+
     [Header("Replay UI (after stickman is placed)")]
     [Tooltip("Parent panel for replay + speed controls; hidden until placement succeeds.")]
     public GameObject replayControlsRoot;
@@ -91,8 +111,13 @@ public class ARShotReplayController : MonoBehaviour
     [Header("Real-world size & placement")]
     [Tooltip("Scale the recorded pose so its vertical span matches this height in meters (typical adult ~1.7–1.85).")]
     public float targetStickmanHeightMeters = 1.8f;
-    [Tooltip("If true, replayScale is computed from the first analyzed frame so the figure matches targetStickmanHeightMeters.")]
+    [Tooltip("If true, replayScale is computed from pose height in the clip so the figure matches targetStickmanHeightMeters.")]
     public bool autoScaleToTargetHeight = true;
+    [Tooltip("Compress MediaPipe x by video aspect (height/width) so landscape clips do not look too wide in AR.")]
+    public bool useVideoAspectHorizontalCorrection = true;
+    [Range(0f, 1f)]
+    [Tooltip("MediaPipe z is noisy; reduce for AR so depth does not inflate apparent size.")]
+    public float depthScaleFactor = 0.15f;
     [Tooltip("Place the figure this many meters along the horizontal forward direction from the camera (tilt-stable).")]
     public float placementForwardDistance = 1.5f;
     [Tooltip("If true, floor position uses horizontal forward + floor height from a ray hit — phone pitch/tilt does not slide the figure left/right.")]
@@ -137,12 +162,19 @@ public class ARShotReplayController : MonoBehaviour
 
     private ForehandElbowAnalyzer.ForehandElbowAnalysisResult _replayForehand;
     private int[] _hittingHandIndices;
+    private static readonly int[] HipLandmarkIndices = { 23, 24 };
     private bool[] _boneTouchesHand;
+    private bool[] _boneTouchesHip;
     private Color[] _dotDefaultColors;
     private Color[] _boneDefaultStart;
     private Color[] _boneDefaultEnd;
     private bool _stickmanDefaultColorsCached;
     private bool _takebackContinueClicked;
+    private bool _applySwingSequenceVisuals;
+    private bool _applyWeightTransferVisuals;
+
+    private static readonly int[] LegLandmarkIndices = { 25, 26, 27, 28, 29, 30, 31, 32 };
+    private bool[] _boneTouchesLeg;
 
     private static readonly int[,] BonePairs =
     {
@@ -156,6 +188,11 @@ public class ARShotReplayController : MonoBehaviour
     /// <summary>Ankles + feet — lowest point for initial placement on the floor.</summary>
     private static readonly int[] FootLandmarkIndices = { 27, 28, 29, 30, 31, 32 };
 
+    /// <summary>Head / upper body for standing height (exclude swinging wrist y).</summary>
+    private static readonly int[] HeightTopLandmarkIndices = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+
+    private float _horizontalReplayScale = 1f;
+
     private void Awake()
     {
         if (analysisCompletePopup != null) analysisCompletePopup.SetActive(false);
@@ -163,6 +200,32 @@ public class ARShotReplayController : MonoBehaviour
         if (arRootToEnable != null) arRootToEnable.SetActive(false);
         if (replayControlsRoot != null) replayControlsRoot.SetActive(false);
         if (takebackFeedbackPanel != null) takebackFeedbackPanel.SetActive(false);
+        EnsureWeightTransferContinueButton();
+    }
+
+    void EnsureWeightTransferContinueButton()
+    {
+        if (weightTransferContinueButton != null || takebackFeedbackContinueButton == null)
+            return;
+
+        var cloneGo = Instantiate(takebackFeedbackContinueButton.gameObject, takebackFeedbackContinueButton.transform.parent);
+        cloneGo.name = "WeightTransferContinueButton";
+        weightTransferContinueButton = cloneGo.GetComponent<Button>();
+        if (weightTransferContinueButton == null)
+            return;
+
+        var cloneRt = cloneGo.GetComponent<RectTransform>();
+        var srcRt = takebackFeedbackContinueButton.GetComponent<RectTransform>();
+        if (cloneRt != null && srcRt != null)
+        {
+            cloneRt.anchorMin = srcRt.anchorMin;
+            cloneRt.anchorMax = srcRt.anchorMax;
+            cloneRt.pivot = srcRt.pivot;
+            cloneRt.sizeDelta = srcRt.sizeDelta;
+            cloneRt.anchoredPosition = srcRt.anchoredPosition + new Vector2(0f, -120f);
+        }
+
+        cloneGo.SetActive(false);
     }
 
     private void Start()
@@ -240,6 +303,8 @@ public class ARShotReplayController : MonoBehaviour
         if (replaySpeedSlider != null) replaySpeedSlider.onValueChanged.AddListener(OnReplaySpeedSliderChanged);
         if (takebackFeedbackContinueButton != null)
             takebackFeedbackContinueButton.onClick.AddListener(OnTakebackFeedbackContinueClicked);
+        if (weightTransferContinueButton != null)
+            weightTransferContinueButton.onClick.AddListener(OnTakebackFeedbackContinueClicked);
     }
 
     private void OnDisable()
@@ -261,6 +326,8 @@ public class ARShotReplayController : MonoBehaviour
         if (replaySpeedSlider != null) replaySpeedSlider.onValueChanged.RemoveListener(OnReplaySpeedSliderChanged);
         if (takebackFeedbackContinueButton != null)
             takebackFeedbackContinueButton.onClick.RemoveListener(OnTakebackFeedbackContinueClicked);
+        if (weightTransferContinueButton != null)
+            weightTransferContinueButton.onClick.RemoveListener(OnTakebackFeedbackContinueClicked);
     }
 
     private void OnAnalysisCompleted(IReadOnlyList<TennisAnalysisController.PoseFrameSample> frames)
@@ -888,7 +955,8 @@ public class ARShotReplayController : MonoBehaviour
             return false;
         }
 
-        ApplyTargetHeightScale(_frames[0]);
+        RefreshForehandReplayCache();
+        ApplyTargetHeightScale(ChooseScaleReferenceFrame());
 
         var mask = TrackableType.PlaneWithinPolygon | TrackableType.PlaneWithinBounds | TrackableType.PlaneEstimated;
         Vector2[] probePoints =
@@ -956,7 +1024,7 @@ public class ARShotReplayController : MonoBehaviour
         }
 
         SetStickmanRootOnFloor(placePosition, flatForward);
-        AlignFeetToFloorPlane(floorY, _frames[0]);
+        AlignFeetToFloorPlane(floorY, ChooseScaleReferenceFrame());
         _smoothingPrimed = false;
 
         _stickmanRoot.gameObject.SetActive(true);
@@ -1012,37 +1080,121 @@ public class ARShotReplayController : MonoBehaviour
 
     private void ApplyTargetHeightScale(TennisAnalysisController.PoseFrameSample referenceFrame)
     {
-        if (!autoScaleToTargetHeight || referenceFrame?.landmarks == null || referenceFrame.landmarks.Length < 33)
+        UpdateHorizontalReplayScale();
+
+        if (!autoScaleToTargetHeight || _frames == null || _frames.Count == 0)
         {
             UpdateStickmanVisualSizesForHeight();
             return;
         }
 
-        float extent = ComputeVerticalExtentWithUnitScale(referenceFrame);
-        extent = Mathf.Max(0.0008f, extent);
+        float extent = ComputeRobustStandingHeightNorm(_frames, referenceFrame);
+        extent = Mathf.Max(0.12f, extent);
         float target = Mathf.Max(0.5f, targetStickmanHeightMeters);
-        replayScale = Mathf.Clamp(target / extent, 0.4f, 12f);
+        replayScale = Mathf.Clamp(target / extent, 0.45f, 3.5f);
+        UpdateHorizontalReplayScale();
         UpdateStickmanVisualSizesForHeight();
+
+        Debug.Log(
+            $"[ARShotReplay] Stickman scale: heightNorm={extent:F3}, replayScale={replayScale:F3}, " +
+            $"horizontalScale={_horizontalReplayScale:F3}, targetM={target:F2}, " +
+            $"estHeightM={extent * replayScale:F2}.");
     }
 
-    /// <summary>Vertical span of pose in meters if scale were 1 (before applying replayScale).</summary>
-    private float ComputeVerticalExtentWithUnitScale(TennisAnalysisController.PoseFrameSample frame)
+    void UpdateHorizontalReplayScale()
     {
-        const float s = 1f;
-        Vector3 leftHip = ToLocalPoint(frame.landmarks[23], s);
-        Vector3 rightHip = ToLocalPoint(frame.landmarks[24], s);
-        Vector3 hipCenter = (leftHip + rightHip) * 0.5f;
-
-        float minY = float.MaxValue;
-        float maxY = float.MinValue;
-        for (int i = 0; i < 33; i++)
+        if (!useVideoAspectHorizontalCorrection)
         {
-            Vector3 lp = ToLocalPoint(frame.landmarks[i], s) - hipCenter;
-            minY = Mathf.Min(minY, lp.y);
-            maxY = Mathf.Max(maxY, lp.y);
+            _horizontalReplayScale = replayScale;
+            return;
         }
 
-        return Mathf.Max(0.0008f, maxY - minY);
+        float aspectHeightOverWidth = GetSourceVideoAspectHeightOverWidth();
+        _horizontalReplayScale = replayScale * aspectHeightOverWidth;
+    }
+
+    static float GetSourceVideoAspectHeightOverWidthFromController(TennisAnalysisController controller)
+    {
+        if (controller == null || controller.videoPlayer == null)
+            return 9f / 16f;
+
+        int w = (int)controller.videoPlayer.width;
+        int h = (int)controller.videoPlayer.height;
+        if (w <= 0 || h <= 0)
+            return 9f / 16f;
+
+        return (float)h / w;
+    }
+
+    float GetSourceVideoAspectHeightOverWidth()
+    {
+        return GetSourceVideoAspectHeightOverWidthFromController(analysisController);
+    }
+
+    /// <summary>Median standing height in normalized image y (head high, feet low) across sampled frames.</summary>
+    static float ComputeRobustStandingHeightNorm(
+        IReadOnlyList<TennisAnalysisController.PoseFrameSample> frames,
+        TennisAnalysisController.PoseFrameSample fallbackFrame)
+    {
+        var samples = new List<float>(24);
+        int n = frames.Count;
+        int step = Mathf.Max(1, n / 16);
+        for (int i = 0; i < n; i += step)
+        {
+            if (TryStandingHeightNormY(frames[i], out float h))
+                samples.Add(h);
+        }
+
+        if (fallbackFrame != null && TryStandingHeightNormY(fallbackFrame, out float hf))
+            samples.Add(hf);
+
+        if (samples.Count == 0)
+            return 0.65f;
+
+        samples.Sort();
+        return samples[samples.Count / 2];
+    }
+
+    /// <summary>MediaPipe y grows downward: height = max foot y − min head y.</summary>
+    static bool TryStandingHeightNormY(TennisAnalysisController.PoseFrameSample frame, out float heightNorm)
+    {
+        heightNorm = 0f;
+        if (frame?.landmarks == null || frame.landmarks.Length < 33)
+            return false;
+
+        float minHeadY = float.MaxValue;
+        for (int i = 0; i < HeightTopLandmarkIndices.Length; i++)
+        {
+            int idx = HeightTopLandmarkIndices[i];
+            var lm = frame.landmarks[idx];
+            if (lm.visibility < 0.35f)
+                continue;
+            minHeadY = Mathf.Min(minHeadY, lm.y);
+        }
+
+        float maxFootY = float.MinValue;
+        for (int i = 0; i < FootLandmarkIndices.Length; i++)
+        {
+            int idx = FootLandmarkIndices[i];
+            var lm = frame.landmarks[idx];
+            if (lm.visibility < 0.35f)
+                continue;
+            maxFootY = Mathf.Max(maxFootY, lm.y);
+        }
+
+        if (minHeadY >= float.MaxValue - 1f || maxFootY <= float.MinValue + 1f)
+            return false;
+
+        heightNorm = maxFootY - minHeadY;
+        return heightNorm > 0.08f;
+    }
+
+    /// <summary>Vertical span of pose in meters at replayScale (legacy helper).</summary>
+    private float ComputeVerticalExtentWithUnitScale(TennisAnalysisController.PoseFrameSample frame)
+    {
+        if (TryStandingHeightNormY(frame, out float h))
+            return h;
+        return 0.65f;
     }
 
     private void UpdateStickmanVisualSizesForHeight()
@@ -1078,6 +1230,8 @@ public class ARShotReplayController : MonoBehaviour
         if (_frames == null || _frames.Count == 0) return;
         if (_replayCoroutine != null) StopCoroutine(_replayCoroutine);
         RefreshForehandReplayCache();
+        _applySwingSequenceVisuals = false;
+        _applyWeightTransferVisuals = false;
         _smoothingPrimed = false;
         _isReplayPaused = false;
         RefreshPauseButtonLabel();
@@ -1095,10 +1249,14 @@ public class ARShotReplayController : MonoBehaviour
         }
 
         _replayForehand = analysisController.LastForehandElbowAnalysis;
+        _applySwingSequenceVisuals = false;
+        _applyWeightTransferVisuals = false;
         if (!_replayForehand.HasEnoughData)
         {
             _hittingHandIndices = null;
             _boneTouchesHand = null;
+            _boneTouchesHip = null;
+            _boneTouchesLeg = null;
             return;
         }
 
@@ -1108,6 +1266,8 @@ public class ARShotReplayController : MonoBehaviour
             : new[] { 15, 17, 19, 21 };
 
         RebuildHandBoneTouchMask();
+        RebuildHipBoneTouchMask();
+        RebuildLegBoneTouchMask();
     }
 
     private void RebuildHandBoneTouchMask()
@@ -1125,6 +1285,67 @@ public class ARShotReplayController : MonoBehaviour
             int b = BonePairs[bi, 1];
             _boneTouchesHand[bi] = LandmarkIndexInHandSet(a) || LandmarkIndexInHandSet(b);
         }
+    }
+
+    private void RebuildHipBoneTouchMask()
+    {
+        if (_bones.Count == 0)
+        {
+            _boneTouchesHip = null;
+            return;
+        }
+
+        _boneTouchesHip = new bool[_bones.Count];
+        for (int bi = 0; bi < _bones.Count; bi++)
+        {
+            int a = BonePairs[bi, 0];
+            int b = BonePairs[bi, 1];
+            _boneTouchesHip[bi] = LandmarkIndexInHipSet(a) || LandmarkIndexInHipSet(b);
+        }
+    }
+
+    private void RebuildLegBoneTouchMask()
+    {
+        if (_bones.Count == 0)
+        {
+            _boneTouchesLeg = null;
+            return;
+        }
+
+        _boneTouchesLeg = new bool[_bones.Count];
+        for (int bi = 0; bi < _bones.Count; bi++)
+        {
+            int a = BonePairs[bi, 0];
+            int b = BonePairs[bi, 1];
+            if (a == 23 && b == 24)
+            {
+                _boneTouchesLeg[bi] = false;
+                continue;
+            }
+
+            _boneTouchesLeg[bi] = LandmarkIndexInLegSet(a) || LandmarkIndexInLegSet(b);
+        }
+    }
+
+    private bool LandmarkIndexInLegSet(int idx)
+    {
+        for (int i = 0; i < LegLandmarkIndices.Length; i++)
+        {
+            if (LegLandmarkIndices[i] == idx)
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool LandmarkIndexInHipSet(int idx)
+    {
+        for (int i = 0; i < HipLandmarkIndices.Length; i++)
+        {
+            if (HipLandmarkIndices[i] == idx)
+                return true;
+        }
+        return false;
     }
 
     private bool LandmarkIndexInHandSet(int idx)
@@ -1222,6 +1443,8 @@ public class ARShotReplayController : MonoBehaviour
             if (_replayForehand.HasEnoughData && i == _replayForehand.BackswingTurnaroundIndex)
             {
                 yield return TakebackFeedbackPauseRoutine();
+                _applySwingSequenceVisuals = _replayForehand.SwingSequenceLeadAnalyzed;
+                _applyWeightTransferVisuals = _replayForehand.WeightTransferAnalyzed;
                 RestoreHittingHandVisualsToDefault();
             }
 
@@ -1247,6 +1470,16 @@ public class ARShotReplayController : MonoBehaviour
             }
         }
 
+        if (_replayForehand.SwingSequenceLeadAnalyzed)
+            yield return SwingSequenceEndFeedbackRoutine();
+
+        if (_replayForehand.WeightTransferAnalyzed)
+            yield return WeightTransferEndFeedbackRoutine();
+
+        _applySwingSequenceVisuals = false;
+        _applyWeightTransferVisuals = false;
+        RestoreSwingSequenceVisualsToDefault();
+        RestoreWeightTransferVisualsToDefault();
         RestoreHittingHandVisualsToDefault();
 
         _replayCoroutine = null;
@@ -1256,17 +1489,40 @@ public class ARShotReplayController : MonoBehaviour
 
     private IEnumerator TakebackFeedbackPauseRoutine()
     {
-        if (takebackFeedbackPanel == null && takebackFeedbackText == null && takebackFeedbackContinueButton == null)
+        string msg = _replayForehand.TakebackHeightOk
+            ? "Your takeback was great!"
+            : "Your takeback was too low!";
+        Color panelColor = _replayForehand.TakebackHeightOk ? takebackGreatPanelColor : takebackLowPanelColor;
+        yield return ShowArFeedbackPauseRoutine(msg, panelColor, takebackFeedbackContinueButton, centerText: false, pauseReplay: false);
+    }
+
+    private IEnumerator SwingSequenceEndFeedbackRoutine()
+    {
+        GetSwingSequenceFeedback(out string msg, out Color panelColor);
+        yield return ShowArFeedbackPauseRoutine(msg, panelColor, takebackFeedbackContinueButton, centerText: true, pauseReplay: true);
+    }
+
+    private IEnumerator WeightTransferEndFeedbackRoutine()
+    {
+        GetWeightTransferFeedback(out string msg, out Color panelColor);
+        EnsureWeightTransferContinueButton();
+        Button continueBtn = weightTransferContinueButton != null
+            ? weightTransferContinueButton
+            : takebackFeedbackContinueButton;
+        yield return ShowArFeedbackPauseRoutine(msg, panelColor, continueBtn, centerText: true, pauseReplay: true);
+    }
+
+    private IEnumerator ShowArFeedbackPauseRoutine(string msg, Color panelColor, Button continueButton, bool centerText, bool pauseReplay)
+    {
+        if (takebackFeedbackPanel == null && takebackFeedbackText == null && continueButton == null)
         {
-            yield return new WaitForSecondsRealtime(1.5f);
+            yield return new WaitForSecondsRealtime(2.5f);
             yield break;
         }
 
         if (takebackFeedbackPanel != null)
         {
             takebackFeedbackPanel.SetActive(true);
-            // IMPORTANT: Never call SetAsFirstSibling() on panelImage.transform when the Image lives on the
-            // panel root — that moves the whole panel behind other Canvas children and blocks taps + text.
             takebackFeedbackPanel.transform.SetAsLastSibling();
             var grp = takebackFeedbackPanel.GetComponent<CanvasGroup>();
             if (grp != null)
@@ -1285,26 +1541,32 @@ public class ARShotReplayController : MonoBehaviour
                 takebackFeedbackPanelImage.transform.parent == takebackFeedbackPanel.transform;
             if (imageIsSeparateChild)
                 takebackFeedbackPanelImage.transform.SetAsFirstSibling();
-            takebackFeedbackPanelImage.color = _replayForehand.TakebackHeightOk
-                ? takebackGreatPanelColor
-                : takebackLowPanelColor;
+            takebackFeedbackPanelImage.color = panelColor;
         }
 
-        string msg = _replayForehand.TakebackHeightOk
-            ? "Your takeback was great!"
-            : "Your takeback was too low!";
-        ConfigureTakebackMessageText(msg);
+        ConfigureTakebackMessageText(msg, centerInPanel: centerText);
 
         if (takebackFeedbackContinueButton != null)
+            takebackFeedbackContinueButton.gameObject.SetActive(continueButton == takebackFeedbackContinueButton);
+        if (weightTransferContinueButton != null)
+            weightTransferContinueButton.gameObject.SetActive(continueButton == weightTransferContinueButton);
+
+        if (continueButton != null)
         {
-            takebackFeedbackContinueButton.interactable = true;
-            takebackFeedbackContinueButton.transform.SetAsLastSibling();
+            continueButton.interactable = true;
+            continueButton.transform.SetAsLastSibling();
         }
 
         Canvas.ForceUpdateCanvases();
 
+        if (pauseReplay)
+        {
+            _isReplayPaused = true;
+            RefreshPauseButtonLabel();
+        }
+
         _takebackContinueClicked = false;
-        if (takebackFeedbackContinueButton != null)
+        if (continueButton != null)
         {
             float waited = 0f;
             while (!_takebackContinueClicked && waited < 300f)
@@ -1318,10 +1580,62 @@ public class ARShotReplayController : MonoBehaviour
             yield return new WaitForSecondsRealtime(2.5f);
         }
 
-        if (takebackFeedbackPanel != null) takebackFeedbackPanel.SetActive(false);
+        if (takebackFeedbackPanel != null)
+            takebackFeedbackPanel.SetActive(false);
+
+        if (takebackFeedbackContinueButton != null)
+            takebackFeedbackContinueButton.gameObject.SetActive(true);
+        if (weightTransferContinueButton != null)
+            weightTransferContinueButton.gameObject.SetActive(true);
     }
 
-    private void ConfigureTakebackMessageText(string msg)
+    void GetWeightTransferFeedback(out string message, out Color panelColor)
+    {
+        switch (_replayForehand.WeightTransfer)
+        {
+            case ForehandElbowAnalyzer.WeightTransferKind.Good:
+                message = "Good weight transfer — you moved into the shot.";
+                panelColor = weightTransferGoodPanelColor;
+                break;
+            case ForehandElbowAnalyzer.WeightTransferKind.StaysBack:
+                message = "Stay on the back foot — drive forward from the legs and hips.";
+                panelColor = weightTransferBadPanelColor;
+                break;
+            case ForehandElbowAnalyzer.WeightTransferKind.DriftsTooEarly:
+                message = "You moved forward too early — load, then transfer.";
+                panelColor = weightTransferEarlyPanelColor;
+                break;
+            default:
+                message = "Weight transfer could not be scored for this clip.";
+                panelColor = takebackLowPanelColor;
+                break;
+        }
+    }
+
+    void GetSwingSequenceFeedback(out string message, out Color panelColor)
+    {
+        switch (_replayForehand.SwingSequenceLead)
+        {
+            case ForehandElbowAnalyzer.SwingSequenceLeadKind.HipsLead:
+                message = "Great, hips are leading!";
+                panelColor = swingSequenceGreatPanelColor;
+                break;
+            case ForehandElbowAnalyzer.SwingSequenceLeadKind.ArmLeads:
+                message = "Bad, arms are leading.";
+                panelColor = swingSequenceBadPanelColor;
+                break;
+            case ForehandElbowAnalyzer.SwingSequenceLeadKind.Simultaneous:
+                message = "OK, hips and arms start simultaneously.";
+                panelColor = swingSequenceOkPanelColor;
+                break;
+            default:
+                message = "Forward swing sequence could not be scored.";
+                panelColor = takebackLowPanelColor;
+                break;
+        }
+    }
+
+    private void ConfigureTakebackMessageText(string msg, bool centerInPanel = false)
     {
         if (takebackFeedbackText != null)
         {
@@ -1330,10 +1644,13 @@ public class ARShotReplayController : MonoBehaviour
             takebackFeedbackText.text = msg;
             takebackFeedbackText.color = Color.white;
             takebackFeedbackText.raycastTarget = false;
-            takebackFeedbackText.horizontalOverflow = HorizontalWrapMode.Overflow;
+            takebackFeedbackText.horizontalOverflow = centerInPanel
+                ? HorizontalWrapMode.Wrap
+                : HorizontalWrapMode.Overflow;
             takebackFeedbackText.verticalOverflow = VerticalWrapMode.Overflow;
             takebackFeedbackText.supportRichText = true;
             takebackFeedbackText.resizeTextForBestFit = false;
+            takebackFeedbackText.alignment = centerInPanel ? TextAnchor.MiddleCenter : TextAnchor.UpperLeft;
             if (takebackFeedbackText.fontSize < takebackFeedbackMinFontSize)
                 takebackFeedbackText.fontSize = takebackFeedbackMinFontSize;
             var outline = takebackFeedbackText.GetComponent<Outline>();
@@ -1343,12 +1660,32 @@ public class ARShotReplayController : MonoBehaviour
             outline.effectDistance = new Vector2(1.5f, -1.5f);
             outline.useGraphicAlpha = true;
             var rt = takebackFeedbackText.rectTransform;
-            const float minW = 880f;
-            const float minH = 140f;
-            if (rt.sizeDelta.x < minW || rt.sizeDelta.y < minH)
-                rt.sizeDelta = new Vector2(Mathf.Max(rt.sizeDelta.x, minW), Mathf.Max(rt.sizeDelta.y, minH));
+            if (centerInPanel && takebackFeedbackPanel != null)
+            {
+                float downPx = CentimetersToScreenPixels(forwardSwingFeedbackDownOffsetCm);
+                rt.anchorMin = new Vector2(0.06f, 0.22f);
+                rt.anchorMax = new Vector2(0.94f, 0.88f);
+                rt.offsetMin = new Vector2(0f, -downPx);
+                rt.offsetMax = new Vector2(0f, -downPx);
+                rt.anchoredPosition = Vector2.zero;
+                rt.pivot = new Vector2(0.5f, 0.5f);
+            }
+            else
+            {
+                const float minW = 880f;
+                const float minH = 140f;
+                if (rt.sizeDelta.x < minW || rt.sizeDelta.y < minH)
+                    rt.sizeDelta = new Vector2(Mathf.Max(rt.sizeDelta.x, minW), Mathf.Max(rt.sizeDelta.y, minH));
+            }
+
             takebackFeedbackText.transform.SetAsLastSibling();
         }
+    }
+
+    static float CentimetersToScreenPixels(float cm)
+    {
+        float dpi = Screen.dpi > 1f ? Screen.dpi : 160f;
+        return cm * (dpi / 2.54f);
     }
 
     private void CreateStickmanIfNeeded()
@@ -1385,6 +1722,8 @@ public class ARShotReplayController : MonoBehaviour
         _stickmanRoot.gameObject.SetActive(false);
         CacheStickmanDefaultColorsIfNeeded();
         RebuildHandBoneTouchMask();
+        RebuildHipBoneTouchMask();
+        RebuildLegBoneTouchMask();
     }
 
     private void CacheStickmanDefaultColorsIfNeeded()
@@ -1452,6 +1791,209 @@ public class ARShotReplayController : MonoBehaviour
         }
 
         UpdateTakebackHandVisuals(sampleIndex);
+        UpdateSwingSequenceVisuals(sampleIndex);
+        UpdateWeightTransferVisuals(sampleIndex);
+    }
+
+    private void UpdateWeightTransferVisuals(int sampleIndex)
+    {
+        if (!_applyWeightTransferVisuals || !_replayForehand.WeightTransferAnalyzed)
+            return;
+
+        CacheStickmanDefaultColorsIfNeeded();
+        if (_boneTouchesLeg == null || !_stickmanDefaultColorsCached || _landmarkDots.Count < 33)
+            return;
+
+        int tt = _replayForehand.BackswingTurnaroundIndex;
+        if (sampleIndex <= tt)
+        {
+            RestoreWeightTransferVisualsToDefault();
+            return;
+        }
+
+        Color legColor;
+        switch (_replayForehand.WeightTransfer)
+        {
+            case ForehandElbowAnalyzer.WeightTransferKind.Good:
+                legColor = weightTransferGoodColor;
+                break;
+            case ForehandElbowAnalyzer.WeightTransferKind.StaysBack:
+                legColor = weightTransferBadColor;
+                break;
+            case ForehandElbowAnalyzer.WeightTransferKind.DriftsTooEarly:
+                legColor = weightTransferEarlyColor;
+                break;
+            default:
+                return;
+        }
+
+        int leadKnee = _replayForehand.WeightTransferLeadKneeIndex;
+        Color leadKneeColor = Color.Lerp(legColor, Color.white, 0.35f);
+
+        foreach (int idx in LegLandmarkIndices)
+        {
+            if (idx < 0 || idx >= _landmarkDots.Count)
+                continue;
+            var rend = _landmarkDots[idx].GetComponent<Renderer>();
+            if (rend == null)
+                continue;
+            rend.material.color = idx == leadKnee ? leadKneeColor : legColor;
+        }
+
+        for (int bi = 0; bi < _bones.Count; bi++)
+        {
+            if (_boneTouchesLeg == null || !_boneTouchesLeg[bi])
+                continue;
+            _bones[bi].startColor = legColor;
+            _bones[bi].endColor = legColor;
+        }
+    }
+
+    private void RestoreWeightTransferVisualsToDefault()
+    {
+        if (!_stickmanDefaultColorsCached || _landmarkDots.Count < 33)
+            return;
+
+        foreach (int idx in LegLandmarkIndices)
+        {
+            if (idx < 0 || idx >= _landmarkDots.Count)
+                continue;
+            var rend = _landmarkDots[idx].GetComponent<Renderer>();
+            if (rend != null && _dotDefaultColors != null && idx < _dotDefaultColors.Length)
+                rend.material.color = _dotDefaultColors[idx];
+        }
+
+        for (int bi = 0; bi < _bones.Count; bi++)
+        {
+            if (_boneTouchesLeg == null || !_boneTouchesLeg[bi])
+                continue;
+            if (_boneDefaultStart != null && bi < _boneDefaultStart.Length)
+                _bones[bi].startColor = _boneDefaultStart[bi];
+            if (_boneDefaultEnd != null && bi < _boneDefaultEnd.Length)
+                _bones[bi].endColor = _boneDefaultEnd[bi];
+        }
+    }
+
+    private void UpdateSwingSequenceVisuals(int sampleIndex)
+    {
+        if (!_applySwingSequenceVisuals || !_replayForehand.SwingSequenceLeadAnalyzed)
+            return;
+
+        CacheStickmanDefaultColorsIfNeeded();
+        if (_hittingHandIndices == null || _boneTouchesHand == null || _boneTouchesHip == null ||
+            !_stickmanDefaultColorsCached || _landmarkDots.Count < 33)
+            return;
+
+        int tt = _replayForehand.BackswingTurnaroundIndex;
+        int winEnd = tt + ForehandElbowAnalyzer.SwingSequenceLeadWindowPastTurnaround;
+        if (sampleIndex <= tt)
+            return;
+
+        Color hipColor;
+        Color armColor;
+        switch (_replayForehand.SwingSequenceLead)
+        {
+            case ForehandElbowAnalyzer.SwingSequenceLeadKind.HipsLead:
+                hipColor = swingSequenceGreatColor;
+                armColor = swingSequenceGreatColor;
+                break;
+            case ForehandElbowAnalyzer.SwingSequenceLeadKind.ArmLeads:
+                hipColor = swingSequenceBadColor;
+                armColor = swingSequenceBadColor;
+                break;
+            case ForehandElbowAnalyzer.SwingSequenceLeadKind.Simultaneous:
+                hipColor = swingSequenceOkColor;
+                armColor = swingSequenceOkColor;
+                break;
+            default:
+                return;
+        }
+
+        foreach (int idx in HipLandmarkIndices)
+        {
+            if (idx < 0 || idx >= _landmarkDots.Count) continue;
+            var rend = _landmarkDots[idx].GetComponent<Renderer>();
+            if (rend != null) rend.material.color = hipColor;
+        }
+
+        for (int bi = 0; bi < _bones.Count; bi++)
+        {
+            if (_boneTouchesHip[bi])
+            {
+                _bones[bi].startColor = hipColor;
+                _bones[bi].endColor = hipColor;
+            }
+        }
+
+        if (sampleIndex <= winEnd)
+        {
+            foreach (int idx in _hittingHandIndices)
+            {
+                if (idx < 0 || idx >= _landmarkDots.Count) continue;
+                var rend = _landmarkDots[idx].GetComponent<Renderer>();
+                if (rend != null) rend.material.color = armColor;
+            }
+
+            for (int bi = 0; bi < _bones.Count; bi++)
+            {
+                if (_boneTouchesHand[bi])
+                {
+                    _bones[bi].startColor = armColor;
+                    _bones[bi].endColor = armColor;
+                }
+            }
+        }
+        else
+        {
+            RestoreSwingSequenceArmVisualsToDefault();
+        }
+    }
+
+    private void RestoreSwingSequenceArmVisualsToDefault()
+    {
+        if (!_stickmanDefaultColorsCached || _landmarkDots.Count < 33 ||
+            _hittingHandIndices == null || _boneTouchesHand == null)
+            return;
+
+        foreach (int idx in _hittingHandIndices)
+        {
+            if (idx < 0 || idx >= _landmarkDots.Count)
+                continue;
+            var rend = _landmarkDots[idx].GetComponent<Renderer>();
+            if (rend != null && _dotDefaultColors != null && idx < _dotDefaultColors.Length)
+                rend.material.color = _dotDefaultColors[idx];
+        }
+
+        for (int bi = 0; bi < _bones.Count; bi++)
+        {
+            if (!_boneTouchesHand[bi])
+                continue;
+            if (_boneDefaultStart != null && bi < _boneDefaultStart.Length)
+                _bones[bi].startColor = _boneDefaultStart[bi];
+            if (_boneDefaultEnd != null && bi < _boneDefaultEnd.Length)
+                _bones[bi].endColor = _boneDefaultEnd[bi];
+        }
+    }
+
+    private void RestoreSwingSequenceVisualsToDefault()
+    {
+        if (!_stickmanDefaultColorsCached || _landmarkDots.Count < 33)
+            return;
+
+        for (int i = 0; i < _landmarkDots.Count; i++)
+        {
+            var rend = _landmarkDots[i].GetComponent<Renderer>();
+            if (rend != null && _dotDefaultColors != null && i < _dotDefaultColors.Length)
+                rend.material.color = _dotDefaultColors[i];
+        }
+
+        for (int bi = 0; bi < _bones.Count; bi++)
+        {
+            if (_boneDefaultStart != null && bi < _boneDefaultStart.Length)
+                _bones[bi].startColor = _boneDefaultStart[bi];
+            if (_boneDefaultEnd != null && bi < _boneDefaultEnd.Length)
+                _bones[bi].endColor = _boneDefaultEnd[bi];
+        }
     }
 
     private void UpdateTakebackHandVisuals(int sampleIndex)
@@ -1560,11 +2102,25 @@ public class ARShotReplayController : MonoBehaviour
         return ToLocalPoint(lm, replayScale);
     }
 
-    private Vector3 ToLocalPoint(TennisAnalysisController.PoseLandmarkSample lm, float scale)
+    TennisAnalysisController.PoseFrameSample ChooseScaleReferenceFrame()
     {
-        float x = (lm.x - 0.5f) * scale;
-        float y = (0.5f - lm.y) * scale;
-        float z = -lm.z * scale;
+        if (_frames == null || _frames.Count == 0)
+            return null;
+
+        if (_replayForehand.HasEnoughData)
+        {
+            int t = Mathf.Clamp(_replayForehand.BackswingTurnaroundIndex, 0, _frames.Count - 1);
+            return _frames[t];
+        }
+
+        return _frames[Mathf.Clamp(_frames.Count / 2, 0, _frames.Count - 1)];
+    }
+
+    private Vector3 ToLocalPoint(TennisAnalysisController.PoseLandmarkSample lm, float verticalScale)
+    {
+        float x = (lm.x - 0.5f) * _horizontalReplayScale;
+        float y = (0.5f - lm.y) * verticalScale;
+        float z = -lm.z * verticalScale * depthScaleFactor;
         return new Vector3(x, y, z);
     }
 }

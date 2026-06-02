@@ -9,6 +9,22 @@ using UnityEngine;
 /// </summary>
 public static class ForehandElbowAnalyzer
 {
+    public enum SwingSequenceLeadKind
+    {
+        NotAnalyzed = 0,
+        HipsLead = 1,
+        Simultaneous = 2,
+        ArmLeads = 3
+    }
+
+    public enum WeightTransferKind
+    {
+        NotAnalyzed = 0,
+        Good = 1,
+        StaysBack = 2,
+        DriftsTooEarly = 3
+    }
+
     [Serializable]
     public struct ForehandElbowOptions
     {
@@ -39,6 +55,8 @@ public static class ForehandElbowAnalyzer
 
         public int ActivityStartIndex;
         public int ActivityEndIndex;
+        /// <summary>Raw turnaround frame picked by detector before any early-shift bias is applied.</summary>
+        public int RawBackswingTurnaroundIndex;
         public int BackswingTurnaroundIndex;
 
         public float BackswingElbowAngleDeg;
@@ -82,6 +100,31 @@ public static class ForehandElbowAnalyzer
         /// Null if analysis failed. Length matches frame count when present.
         /// </summary>
         public bool[] BackswingFrameWristBelowHip;
+
+        /// <summary>Hips vs hitting-arm forward initiation after BackswingTurnaroundIndex (shot report only).</summary>
+        public bool SwingSequenceLeadAnalyzed;
+
+        /// <summary>First frame index of debounced forward hip-line motion (&lt;= arm if hips lead).</summary>
+        public int SwingSequenceLeadHipCrossSampleIndex;
+
+        /// <summary>First frame index of debounced forward wrist motion.</summary>
+        public int SwingSequenceLeadArmCrossSampleIndex;
+
+        public SwingSequenceLeadKind SwingSequenceLead;
+
+        /// <summary>Pelvis / lead-knee forward shift after turnaround (shot report only).</summary>
+        public bool WeightTransferAnalyzed;
+
+        public WeightTransferKind WeightTransfer;
+
+        /// <summary>Forward-axis hip travel in forward window / shoulder span.</summary>
+        public float WeightTransferHipForwardNorm;
+
+        /// <summary>(max knee forward travel − min) / shoulder span in forward window.</summary>
+        public float WeightTransferLeadKneeAdvantageNorm;
+
+        /// <summary>MediaPipe index of the knee that advanced forward more (25 or 26).</summary>
+        public int WeightTransferLeadKneeIndex;
     }
 
     struct TurnaroundDiagnostics
@@ -128,6 +171,34 @@ public static class ForehandElbowAnalyzer
     /// <summary>MediaPipe y grows downward; wrist below hip ⇒ wrist.y &gt; hip.y.</summary>
     const int ForcedBackswingStartFrame = 8;
     const int TakebackLowMinFramesBelowHip = 5;
+
+    /// <summary>Pose sample indices turnaround through turnaround + this offset (19 frames).</summary>
+    public const int SwingSequenceLeadWindowPastTurnaround = 18;
+
+    const int SwingSequenceLeadConfirmFrames = 2;
+
+    /// <summary>Compared as |Δsample| ≤ tolerance ⇒ simultaneous.</summary>
+    const int SwingSequenceLeadToleranceSamples = 1;
+
+    /// <summary>Floor on axis velocity (normalized_x / second).</summary>
+    const float SwingSequenceLeadMinAxisVelAbs = 0.04f;
+
+    /// <summary>Scales velocity threshold vs shoulder-span and mean Δt in the scoring window.</summary>
+    const float SwingSequenceLeadVelShoulderFrac = 0.1f;
+
+    const float WeightTransferMinShoulderSpan = 0.08f;
+
+    /// <summary>Below = weight stays on back foot (insufficient pelvis shift).</summary>
+    const float WeightTransferMinHipForwardNorm = 0.10f;
+
+    /// <summary>Lead knee must out-advance trail knee by at least this (normalized).</summary>
+    const float WeightTransferMinKneeLeadAdvantageNorm = 0.30f;
+
+    /// <summary>Hip forward onset within this many frames of turnaround ⇒ possibly too early.</summary>
+    const int WeightTransferTooEarlyHipCrossMaxOffset = 3;
+
+    /// <summary>Arm onset this many frames after hip onset ⇒ early drift pattern.</summary>
+    const int WeightTransferTooEarlyArmLeadMinFrames = 4;
 
     public static ForehandElbowAnalysisResult Analyze(
         IReadOnlyList<TennisAnalysisController.PoseFrameSample> frames,
@@ -227,10 +298,12 @@ public static class ForehandElbowAnalyzer
 
         var wristY = new float[n];
         var hipY = new float[n];
+        var hipX = new float[n];
         for (int i = 0; i < n; i++)
         {
             wristY[i] = float.NaN;
             hipY[i] = float.NaN;
+            hipX[i] = float.NaN;
         }
 
         for (int i = 0; i < n; i++)
@@ -246,10 +319,12 @@ public static class ForehandElbowAnalyzer
                 continue;
             wristY[i] = w.y;
             hipY[i] = 0.5f * (lh.y + rh.y);
+            hipX[i] = 0.5f * (lh.x + rh.x);
         }
 
         var angleSm = MovingAverageMasked(angleRaw, weight, SmoothWindow, out int validCount);
         var wristXSm = MovingAverageSimple(wristX, SmoothWindow);
+        var hipXSm = MovingAverageSimple(hipX, SmoothWindow);
         var wristYSm = MovingAverageSimple(wristY, SmoothWindow);
         var hipYSm = MovingAverageSimple(hipY, SmoothWindow);
         result.ValidFrameCount = validCount;
@@ -299,6 +374,7 @@ public static class ForehandElbowAnalyzer
 
         int shifted = backswingFrame - Mathf.Max(0, options.turnaroundEarlyShiftFrames);
         shifted = Mathf.Clamp(shifted, a0, n - 1);
+        result.RawBackswingTurnaroundIndex = backswingFrame;
         result.BackswingTurnaroundIndex = shifted;
         float bsAngle = SampleAngleDeg(angleSm, angleRaw, shifted);
         result.BackswingElbowAngleDeg = bsAngle;
@@ -364,6 +440,24 @@ public static class ForehandElbowAnalyzer
             backswingLow[i] = wristBelowHip > 0f;
         }
         result.BackswingFrameWristBelowHip = backswingLow;
+
+        EvaluateSwingSequenceLead(
+            frames,
+            wristXSm,
+            hipXSm,
+            shifted,
+            shoulderSpan,
+            rightHandedForehand,
+            ref result);
+
+        EvaluateWeightTransfer(
+            frames,
+            wristXSm,
+            hipXSm,
+            shifted,
+            shoulderSpan,
+            rightHandedForehand,
+            ref result);
 
         result.HasEnoughData = true;
         return result;
@@ -875,6 +969,26 @@ public static class ForehandElbowAnalyzer
         return sm;
     }
 
+    static float ForwardAxisVelocityX(
+        IReadOnlyList<TennisAnalysisController.PoseFrameSample> frames,
+        float[] xSm,
+        int i0,
+        int i1,
+        bool rightHandedForehand)
+    {
+        if (i0 < 0 || i1 <= i0 || i1 >= xSm.Length)
+            return float.NaN;
+        if (float.IsNaN(xSm[i0]) || float.IsNaN(xSm[i1]))
+            return float.NaN;
+        long dtMs = frames[i1].timestampMs - frames[i0].timestampMs;
+        if (dtMs <= 0)
+            return float.NaN;
+        float dt = dtMs / 1000f;
+        float dx = xSm[i1] - xSm[i0];
+        float axis = rightHandedForehand ? -dx : dx;
+        return axis / dt;
+    }
+
     static float AxisVelocity(
         IReadOnlyList<TennisAnalysisController.PoseFrameSample> frames,
         float[] wristXSm,
@@ -882,17 +996,290 @@ public static class ForehandElbowAnalyzer
         int i1,
         bool rightHandedForehand)
     {
-        if (i0 < 0 || i1 <= i0 || i1 >= wristXSm.Length)
-            return float.NaN;
-        if (float.IsNaN(wristXSm[i0]) || float.IsNaN(wristXSm[i1]))
-            return float.NaN;
-        long dtMs = frames[i1].timestampMs - frames[i0].timestampMs;
-        if (dtMs <= 0)
-            return float.NaN;
-        float dt = dtMs / 1000f;
-        float dx = wristXSm[i1] - wristXSm[i0];
-        float axis = rightHandedForehand ? -dx : dx;
-        return axis / dt;
+        return ForwardAxisVelocityX(frames, wristXSm, i0, i1, rightHandedForehand);
+    }
+
+    static int FindDebouncedForwardAxisCrossing(
+        IReadOnlyList<TennisAnalysisController.PoseFrameSample> frames,
+        float[] xSm,
+        int pairStart,
+        int pairEnd,
+        float thrVel,
+        int confirmFrames,
+        bool rightHandedForehand)
+    {
+        int streak = 0;
+        for (int i = pairStart; i <= pairEnd; i++)
+        {
+            float v = ForwardAxisVelocityX(frames, xSm, i, i + 1, rightHandedForehand);
+            if (!float.IsNaN(v) && v > thrVel)
+            {
+                streak++;
+                if (streak >= confirmFrames)
+                    return i - confirmFrames;
+            }
+            else
+            {
+                streak = 0;
+            }
+        }
+
+        return -1;
+    }
+
+    static void EvaluateSwingSequenceLead(
+        IReadOnlyList<TennisAnalysisController.PoseFrameSample> frames,
+        float[] wristXSm,
+        float[] hipXSm,
+        int backswingTurnaroundIndex,
+        float shoulderSpan,
+        bool rightHandedForehand,
+        ref ForehandElbowAnalysisResult result)
+    {
+        result.SwingSequenceLead = SwingSequenceLeadKind.NotAnalyzed;
+        result.SwingSequenceLeadAnalyzed = false;
+        result.SwingSequenceLeadHipCrossSampleIndex = -1;
+        result.SwingSequenceLeadArmCrossSampleIndex = -1;
+
+        int n = wristXSm.Length;
+        int tStart = Mathf.Clamp(backswingTurnaroundIndex, 0, n - 1);
+        int winEnd = Mathf.Min(backswingTurnaroundIndex + SwingSequenceLeadWindowPastTurnaround, n - 1);
+        if (winEnd <= tStart)
+            return;
+
+        int pairEnd = winEnd - 1;
+        if (pairEnd < tStart)
+            return;
+
+        float sumDt = 0f;
+        int dtN = 0;
+        for (int i = tStart; i < winEnd; i++)
+        {
+            long dm = frames[i + 1].timestampMs - frames[i].timestampMs;
+            if (dm <= 0)
+                continue;
+            sumDt += dm / 1000f;
+            dtN++;
+        }
+
+        float meanDt = dtN > 0 ? sumDt / dtN : (1f / 30f);
+        float thr = Mathf.Max(
+            SwingSequenceLeadMinAxisVelAbs,
+            SwingSequenceLeadVelShoulderFrac * Mathf.Max(shoulderSpan, 1e-4f) / Mathf.Max(meanDt, 1e-4f));
+
+        int hipEvt = FindDebouncedForwardAxisCrossing(
+            frames,
+            hipXSm,
+            tStart,
+            pairEnd,
+            thr,
+            SwingSequenceLeadConfirmFrames,
+            rightHandedForehand);
+        int armEvt = FindDebouncedForwardAxisCrossing(
+            frames,
+            wristXSm,
+            tStart,
+            pairEnd,
+            thr,
+            SwingSequenceLeadConfirmFrames,
+            rightHandedForehand);
+
+        if (hipEvt < 0 || armEvt < 0)
+            return;
+
+        result.SwingSequenceLeadAnalyzed = true;
+        result.SwingSequenceLeadHipCrossSampleIndex = hipEvt;
+        result.SwingSequenceLeadArmCrossSampleIndex = armEvt;
+
+        int delta = armEvt - hipEvt;
+        if (Mathf.Abs(delta) <= SwingSequenceLeadToleranceSamples)
+            result.SwingSequenceLead = SwingSequenceLeadKind.Simultaneous;
+        else if (hipEvt < armEvt)
+            result.SwingSequenceLead = SwingSequenceLeadKind.HipsLead;
+        else
+            result.SwingSequenceLead = SwingSequenceLeadKind.ArmLeads;
+    }
+
+    static void EvaluateWeightTransfer(
+        IReadOnlyList<TennisAnalysisController.PoseFrameSample> frames,
+        float[] wristXSm,
+        float[] hipXSm,
+        int backswingTurnaroundIndex,
+        float shoulderSpan,
+        bool rightHandedForehand,
+        ref ForehandElbowAnalysisResult result)
+    {
+        result.WeightTransferAnalyzed = false;
+        result.WeightTransfer = WeightTransferKind.NotAnalyzed;
+        result.WeightTransferHipForwardNorm = 0f;
+        result.WeightTransferLeadKneeAdvantageNorm = 0f;
+        result.WeightTransferLeadKneeIndex = -1;
+
+        int n = frames != null ? frames.Count : 0;
+        if (frames == null || n == 0 || hipXSm == null || wristXSm == null)
+            return;
+
+        int tStart = Mathf.Clamp(backswingTurnaroundIndex, 0, n - 1);
+        int winEnd = Mathf.Min(backswingTurnaroundIndex + SwingSequenceLeadWindowPastTurnaround, n - 1);
+        if (winEnd <= tStart)
+            return;
+
+        int pairEnd = winEnd - 1;
+        if (pairEnd < tStart)
+            return;
+
+        var leftKneeX = BuildKneeSeries(frames, 25);
+        var rightKneeX = BuildKneeSeries(frames, 26);
+        var leftKneeXSm = MovingAverageSimple(leftKneeX, SmoothWindow);
+        var rightKneeXSm = MovingAverageSimple(rightKneeX, SmoothWindow);
+
+        if (!TryForwardAxisDisplacement(hipXSm, tStart, winEnd, rightHandedForehand, out float hipDisp))
+            return;
+
+        bool haveLeftKnee = TryForwardAxisDisplacement(leftKneeXSm, tStart, winEnd, rightHandedForehand, out float leftDisp);
+        bool haveRightKnee = TryForwardAxisDisplacement(rightKneeXSm, tStart, winEnd, rightHandedForehand, out float rightDisp);
+        if (!haveLeftKnee && !haveRightKnee)
+            return;
+
+        float span = Mathf.Max(shoulderSpan, WeightTransferMinShoulderSpan);
+        float hipNorm = hipDisp / span;
+        float kneeAdvNorm = 0f;
+        int leadKneeIdx = -1;
+
+        if (haveLeftKnee && haveRightKnee)
+        {
+            kneeAdvNorm = Mathf.Abs(leftDisp - rightDisp) / span;
+            leadKneeIdx = leftDisp >= rightDisp ? 25 : 26;
+        }
+        else if (haveLeftKnee)
+        {
+            kneeAdvNorm = leftDisp / span;
+            leadKneeIdx = 25;
+        }
+        else
+        {
+            kneeAdvNorm = rightDisp / span;
+            leadKneeIdx = 26;
+        }
+
+        float sumDt = 0f;
+        int dtN = 0;
+        for (int i = tStart; i < winEnd; i++)
+        {
+            long dm = frames[i + 1].timestampMs - frames[i].timestampMs;
+            if (dm <= 0)
+                continue;
+            sumDt += dm / 1000f;
+            dtN++;
+        }
+
+        float meanDt = dtN > 0 ? sumDt / dtN : (1f / 30f);
+        float thr = Mathf.Max(
+            SwingSequenceLeadMinAxisVelAbs,
+            SwingSequenceLeadVelShoulderFrac * span / Mathf.Max(meanDt, 1e-4f));
+
+        int hipEvt = FindDebouncedForwardAxisCrossing(
+            frames, hipXSm, tStart, pairEnd, thr, SwingSequenceLeadConfirmFrames, rightHandedForehand);
+
+        int armEvt = result.SwingSequenceLeadArmCrossSampleIndex;
+        if (armEvt < 0)
+        {
+            armEvt = FindDebouncedForwardAxisCrossing(
+                frames, wristXSm, tStart, pairEnd, thr, SwingSequenceLeadConfirmFrames, rightHandedForehand);
+        }
+
+        bool driftsTooEarly = hipEvt >= 0 &&
+                              armEvt >= 0 &&
+                              hipEvt <= tStart + WeightTransferTooEarlyHipCrossMaxOffset &&
+                              armEvt >= hipEvt + WeightTransferTooEarlyArmLeadMinFrames &&
+                              hipNorm >= WeightTransferMinHipForwardNorm * 0.6f;
+
+        bool bothKnees = haveLeftKnee && haveRightKnee;
+        bool hipForwardEnough = hipNorm >= WeightTransferMinHipForwardNorm;
+        bool kneeLeadEnough = kneeAdvNorm >= WeightTransferMinKneeLeadAdvantageNorm;
+
+        WeightTransferKind kind;
+        if (!hipForwardEnough)
+            kind = WeightTransferKind.StaysBack;
+        else if (driftsTooEarly)
+            kind = WeightTransferKind.DriftsTooEarly;
+        else if (bothKnees)
+            kind = kneeLeadEnough ? WeightTransferKind.Good : WeightTransferKind.StaysBack;
+        else
+            kind = WeightTransferKind.Good;
+
+        result.WeightTransferAnalyzed = true;
+        result.WeightTransfer = kind;
+        result.WeightTransferHipForwardNorm = hipNorm;
+        result.WeightTransferLeadKneeAdvantageNorm = kneeAdvNorm;
+        result.WeightTransferLeadKneeIndex = leadKneeIdx;
+    }
+
+    static float[] BuildKneeSeries(IReadOnlyList<TennisAnalysisController.PoseFrameSample> frames, int kneeIdx)
+    {
+        int n = frames.Count;
+        var kneeX = new float[n];
+        for (int i = 0; i < n; i++)
+            kneeX[i] = float.NaN;
+
+        for (int i = 0; i < n; i++)
+        {
+            var f = frames[i];
+            if (f.landmarks == null || f.landmarks.Length <= kneeIdx)
+                continue;
+            var lh = f.landmarks[23];
+            var rh = f.landmarks[24];
+            var knee = f.landmarks[kneeIdx];
+            float vis = Mathf.Min(knee.visibility, Mathf.Min(lh.visibility, rh.visibility));
+            if (vis < MinLandmarkVisibility)
+                continue;
+            kneeX[i] = knee.x;
+        }
+
+        return kneeX;
+    }
+
+    static float ForwardAxisPosition(float x, bool rightHandedForehand)
+    {
+        return rightHandedForehand ? -x : x;
+    }
+
+    static bool TryForwardAxisDisplacement(
+        float[] xSm,
+        int windowStart,
+        int windowEnd,
+        bool rightHandedForehand,
+        out float displacement)
+    {
+        displacement = 0f;
+        if (xSm == null || windowEnd <= windowStart)
+            return false;
+
+        int i0 = -1;
+        int i1 = -1;
+        for (int i = windowStart; i <= windowEnd; i++)
+        {
+            if (float.IsNaN(xSm[i]))
+                continue;
+            i0 = i;
+            break;
+        }
+
+        for (int i = windowEnd; i >= windowStart; i--)
+        {
+            if (float.IsNaN(xSm[i]))
+                continue;
+            i1 = i;
+            break;
+        }
+
+        if (i0 < 0 || i1 < 0 || i1 <= i0)
+            return false;
+
+        float p0 = ForwardAxisPosition(xSm[i0], rightHandedForehand);
+        float p1 = ForwardAxisPosition(xSm[i1], rightHandedForehand);
+        displacement = p1 - p0;
+        return true;
     }
 
     static bool ClampWindowToValidWristSamples(float[] wristXSm, ref int a0, ref int a1)
@@ -993,22 +1380,62 @@ public static class ForehandElbowAnalyzer
         if (!r.TakebackHeightAnalyzed)
         {
             Debug.Log("[ForehandElbow] Take-back height: not analyzed (wrist/hip visibility in take-back window).");
-            return;
+        }
+        else
+        {
+            string path = r.TakebackHeightOk
+                ? "HIGH / OK — wrist stayed at or above hip line during take-back"
+                : "LOW — wrist dropped below hip line during take-back";
+            string endHow = r.TakebackEndByForwardDisplacement
+                ? "take-back end from forward x-displacement (debounced)"
+                : "take-back end aligned to elbow turnaround (forward threshold not hit first)";
+            string heightWin = r.TakebackHeightUsedExtendedWindow
+                ? $"height window [{r.ActivityStartIndex}-{r.TakebackHeightEvalEndFrame}] (extended to turnaround; disp end was frame {r.TakebackEndFrame})"
+                : $"height window [{r.ActivityStartIndex}-{r.TakebackHeightEvalEndFrame}]";
+            Debug.Log(
+                "[ForehandElbow] Take-back path: " + path + ". " + endHow + ". " +
+                heightWin + ". " +
+                $"max wrist-below-hip={r.TakebackWristYMinusHipMetric:F3}, below-count={r.TakebackFramesBelowHipCount}/{r.TakebackAnalyzedFrameCount}, " +
+                $"LOW when >= {TakebackLowMinFramesBelowHip} frames are below mid-hip, y-axis mode={(r.YAxisIsUp ? "up" : "down")}.");
         }
 
-        string path = r.TakebackHeightOk
-            ? "HIGH / OK — wrist stayed at or above hip line during take-back"
-            : "LOW — wrist dropped below hip line during take-back";
-        string endHow = r.TakebackEndByForwardDisplacement
-            ? "take-back end from forward x-displacement (debounced)"
-            : "take-back end aligned to elbow turnaround (forward threshold not hit first)";
-        string heightWin = r.TakebackHeightUsedExtendedWindow
-            ? $"height window [{r.ActivityStartIndex}-{r.TakebackHeightEvalEndFrame}] (extended to turnaround; disp end was frame {r.TakebackEndFrame})"
-            : $"height window [{r.ActivityStartIndex}-{r.TakebackHeightEvalEndFrame}]";
-        Debug.Log(
-            "[ForehandElbow] Take-back path: " + path + ". " + endHow + ". " +
-            heightWin + ". " +
-            $"max wrist-below-hip={r.TakebackWristYMinusHipMetric:F3}, below-count={r.TakebackFramesBelowHipCount}/{r.TakebackAnalyzedFrameCount}, " +
-            $"LOW when >= {TakebackLowMinFramesBelowHip} frames are below mid-hip, y-axis mode={(r.YAxisIsUp ? "up" : "down")}.");
+        if (r.SwingSequenceLeadAnalyzed)
+        {
+            string seq = r.SwingSequenceLead switch
+            {
+                SwingSequenceLeadKind.HipsLead => "hips lead arm (forward initiation)",
+                SwingSequenceLeadKind.Simultaneous => "hips and arm start together (within tolerance)",
+                SwingSequenceLeadKind.ArmLeads => "arm leads hips (forward initiation)",
+                _ => "unknown"
+            };
+            Debug.Log(
+                "[ForehandElbow] Swing sequence (shot report): " + seq +
+                $", window [{r.BackswingTurnaroundIndex}-{r.BackswingTurnaroundIndex + SwingSequenceLeadWindowPastTurnaround}], " +
+                $"hipCross={r.SwingSequenceLeadHipCrossSampleIndex}, armCross={r.SwingSequenceLeadArmCrossSampleIndex}.");
+        }
+        else
+        {
+            Debug.Log("[ForehandElbow] Swing sequence: not analyzed (visibility or no debounced forward spike in window).");
+        }
+
+        if (r.WeightTransferAnalyzed)
+        {
+            string wtLabel = r.WeightTransfer switch
+            {
+                WeightTransferKind.Good => "GOOD",
+                WeightTransferKind.StaysBack => "STAYS BACK",
+                WeightTransferKind.DriftsTooEarly => "DRIFTS TOO EARLY",
+                _ => "?"
+            };
+            Debug.Log(
+                $"[ForehandElbow] Weight transfer: {wtLabel} (hipForward={r.WeightTransferHipForwardNorm:F3}, " +
+                $"kneeLeadAdv={r.WeightTransferLeadKneeAdvantageNorm:F3}, leadKnee={r.WeightTransferLeadKneeIndex}, " +
+                $"hip>={WeightTransferMinHipForwardNorm:F2}, kneeAdv>={WeightTransferMinKneeLeadAdvantageNorm:F2}, " +
+                $"window [{r.BackswingTurnaroundIndex}-{r.BackswingTurnaroundIndex + SwingSequenceLeadWindowPastTurnaround}]).");
+        }
+        else
+        {
+            Debug.Log("[ForehandElbow] Weight transfer: not analyzed (hip/knee visibility in forward window).");
+        }
     }
 }
